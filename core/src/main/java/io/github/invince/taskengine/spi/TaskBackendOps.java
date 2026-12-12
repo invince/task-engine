@@ -1,4 +1,5 @@
 package io.github.invince.taskengine.spi;
+
 import io.github.invince.taskengine.model.BrokerStatus;
 import io.github.invince.taskengine.model.ClaimRequest;
 import io.github.invince.taskengine.model.Delivery;
@@ -8,45 +9,123 @@ import io.github.invince.taskengine.model.ForkSnapshot;
 import io.github.invince.taskengine.model.NackAction;
 import io.github.invince.taskengine.model.SnapshotProjection;
 import io.github.invince.taskengine.model.Subscription;
-
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
+
 /**
- * The single task-level backend SPI. All fork/task state transitions go through
- * snapshot + apply (one atomic TransitionPlan); delivery goes through
- * claim/renew/ack/nack. Backends never see business decisions.
+ * The single task-level backend SPI: storage and delivery primitives only.
+ * All fork/task semantics live in core (StandardForkLedger); a backend
+ * implementation only has to make {@link #apply} atomic and honoured.
  */
 public interface TaskBackendOps extends AutoCloseable {
 
-    // delivery
+    TaskBackendCapabilities capabilities();
+
+    // --- delivery (called via TaskBroker by worker loops) ---
+
+    /**
+     * Atomically takes the next deliverable envelope for {@code request.consumerId()}
+     * and registers it in-flight under a lease. Blocks up to the request timeout
+     * and returns {@code null} when nothing is deliverable in time. Priority lanes
+     * (if any) are consulted in order HIGH, NORMAL, LOW. The returned
+     * {@link Delivery} is the only valid handle for renew/ack/nack of that attempt.
+     */
     Delivery claim(ClaimRequest request) throws InterruptedException;
+
+    /**
+     * Extends the lease of an in-flight delivery so it is not reclaimed while
+     * its handler is still running. No-op for unknown/completed deliveries.
+     */
     void renew(Delivery delivery);
+
+    /**
+     * Clears the delivery's in-flight registration. After ack the envelope is
+     * never delivered again (under the normal fault model). Called for both
+     * discard (skipped deliveries) and complete (recorded outcomes) paths.
+     */
     void ack(Delivery delivery);
+
+    /**
+     * Rejects a delivery without a ledger transition: {@code RETRY} re-queues it
+     * after a delay, {@code DEAD_LETTER} writes it to the dead-letter store.
+     * The main worker path does not use nack (retries/failures go through the
+     * ledger and then ack); it is a delivery-level fallback.
+     */
     void nack(Delivery delivery, NackAction action);
+
+    /** Queue counters for status/drain/metrics: ready, in-flight, delayed, dead-letter counts. */
     BrokerStatus status();
 
-    // state
+    // --- ledger state (called via ForkLedger) ---
+
+    /**
+     * Reads a projected fork view: fork head fields (state, counters, version)
+     * always, plus only the task records the projection asks for (transition
+     * paths must not read the whole task table). An unknown fork returns a
+     * version-0 OPEN shell, never {@code null}.
+     */
     ForkSnapshot snapshot(ForkId fork, SnapshotProjection projection);
+
+    /** Full snapshot (all task records + children); for status/join final assembly only. */
     default ForkSnapshot snapshot(ForkId fork) {
         return snapshot(fork, SnapshotProjection.full());
     }
+
+    /**
+     * Atomically applies one whole transition plan: either every mutation
+     * lands or none does. When {@code plan.guard == REQUIRED} the fork version
+     * must still equal {@code expectedVersion}, otherwise
+     * {@link ConflictException} is thrown and nothing is applied. On success
+     * the fork version increments by one. This is the only write path for
+     * ledger state (submit counts + enqueue, terminal + result + settle,
+     * retry copy, dead letter, link/cancel), which is what makes those
+     * compound updates atomic.
+     */
     ApplyResult apply(TransitionPlan plan) throws ConflictException;
+
+    /**
+     * Reads stored successful results strictly after {@code afterSequence},
+     * ascending, up to {@code limit} entries. Used by join in pages; the
+     * caller sorts/merges as needed.
+     */
     List<EncodedResult> results(ForkId fork, long afterSequence, int limit);
 
-    // fingerprint meta (default: no persistent meta -> fingerprint validation skipped)
+    // --- queue fingerprint meta (startup contract handshake) ---
+
+    /** The fingerprint persisted for this queue, if any (empty on first ever start). */
     default Optional<String> queueFingerprint() { return Optional.empty(); }
+
+    /**
+     * Persists the queue fingerprint. Returns true when stored (first write, or
+     * a permitted monotonic-schema overwrite per the fingerprintWriter rules).
+     */
     default boolean storeQueueFingerprint(String fingerprint, boolean overwriteIfNewerSchema) { return false; }
 
-    // delayed + wakeup (optional capabilities)
+    // --- delayed scheduling + wakeup ---
+
+    /**
+     * Stores an envelope copy to become deliverable at {@code dueAt}
+     * (explicit delayed submissions; retry copies normally travel inside
+     * the onRetry plan instead). Promotion back to the ready queue is the
+     * backend's scheduler loop; exactly-once promotion must hold even when
+     * several nodes run it.
+     */
     void schedule(Envelope envelope, Instant dueAt);
+
+    /**
+     * Subscribes to a wakeup channel (fork-settled, per-task settled, demand).
+     * Best-effort only: messages may be lost when disconnected; correctness
+     * never depends on delivery (polling fallbacks cover it).
+     */
     default Subscription watch(String channel, Consumer<String> listener) { return Subscription.NOOP; }
+
+    /** Publishes a best-effort wakeup event; implementations may no-op. */
     default void publish(String channel, String event) {}
 
-    TaskBackendCapabilities capabilities();
-
+    /** Releases backend resources (threads, connections). Idempotent. */
     @Override
     void close();
 }

@@ -1,6 +1,4 @@
 package io.github.invince.taskengine.model;
-import io.github.invince.taskengine.spi.TaskBackendOps;
-
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
