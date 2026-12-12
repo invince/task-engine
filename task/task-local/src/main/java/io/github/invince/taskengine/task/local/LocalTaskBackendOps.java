@@ -1,27 +1,29 @@
 package io.github.invince.taskengine.task.local;
+import io.github.invince.taskengine.model.ResultMode;
+import io.github.invince.taskengine.spi.VersionGuard;
 
-import io.github.invince.taskengine.ApplyResult;
-import io.github.invince.taskengine.BrokerStatus;
-import io.github.invince.taskengine.ClaimRequest;
-import io.github.invince.taskengine.ConflictException;
-import io.github.invince.taskengine.Delivery;
-import io.github.invince.taskengine.EncodedResult;
-import io.github.invince.taskengine.Envelope;
-import io.github.invince.taskengine.ForkId;
-import io.github.invince.taskengine.ForkSnapshot;
-import io.github.invince.taskengine.ForkSpec;
-import io.github.invince.taskengine.ForkState;
-import io.github.invince.taskengine.NackAction;
-import io.github.invince.taskengine.Priority;
-import io.github.invince.taskengine.SnapshotProjection;
-import io.github.invince.taskengine.Subscription;
-import io.github.invince.taskengine.TaskBackendCapabilities;
-import io.github.invince.taskengine.TaskBackendOps;
-import io.github.invince.taskengine.TaskError;
-import io.github.invince.taskengine.TaskId;
-import io.github.invince.taskengine.TaskRecord;
-import io.github.invince.taskengine.TaskState;
-import io.github.invince.taskengine.TransitionPlan;
+import io.github.invince.taskengine.spi.ApplyResult;
+import io.github.invince.taskengine.model.BrokerStatus;
+import io.github.invince.taskengine.model.ClaimRequest;
+import io.github.invince.taskengine.spi.ConflictException;
+import io.github.invince.taskengine.model.Delivery;
+import io.github.invince.taskengine.spi.EncodedResult;
+import io.github.invince.taskengine.model.Envelope;
+import io.github.invince.taskengine.model.ForkId;
+import io.github.invince.taskengine.model.ForkSnapshot;
+import io.github.invince.taskengine.model.ForkSpec;
+import io.github.invince.taskengine.model.ForkState;
+import io.github.invince.taskengine.model.NackAction;
+import io.github.invince.taskengine.api.Priority;
+import io.github.invince.taskengine.model.SnapshotProjection;
+import io.github.invince.taskengine.model.Subscription;
+import io.github.invince.taskengine.spi.TaskBackendCapabilities;
+import io.github.invince.taskengine.spi.TaskBackendOps;
+import io.github.invince.taskengine.model.TaskError;
+import io.github.invince.taskengine.model.TaskId;
+import io.github.invince.taskengine.model.TaskRecord;
+import io.github.invince.taskengine.model.TaskState;
+import io.github.invince.taskengine.spi.TransitionPlan;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -231,7 +233,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
             return new ForkSnapshot(fork, r.version, r.state, r.submitted, r.pending, r.succeeded,
                     r.failed, r.cancelled, r.links, r.nextSequence,
                     r.spec != null ? r.spec.maxTasks() : Integer.MAX_VALUE,
-                    r.spec != null ? r.spec.resultMode() : io.github.invince.taskengine.ResultMode.AGGREGATE,
+                    r.spec != null ? r.spec.resultMode() : io.github.invince.taskengine.model.ResultMode.AGGREGATE,
                     r.createdAt, r.settledAt, r.parent, tasks, children);
         } finally { r.lock.unlock(); }
     }
@@ -261,7 +263,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
         boolean settledNow = false;
         r.lock.lock();
         try {
-            if (plan.guard() == io.github.invince.taskengine.VersionGuard.REQUIRED
+            if (plan.guard() == io.github.invince.taskengine.spi.VersionGuard.REQUIRED
                     && r.version != plan.expectedVersion()) {
                 throw new ConflictException("fork " + plan.fork() + " version " + r.version
                         + " != expected " + plan.expectedVersion());
@@ -429,7 +431,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     }
 
     /** Test/ops visibility into dead letters. */
-    public List<io.github.invince.taskengine.Envelope> deadLetterEnvelopes() {
+    public List<io.github.invince.taskengine.model.Envelope> deadLetterEnvelopes() {
         return deadLetters.stream().map(DeadEntry::envelope).toList();
     }
 

@@ -1,19 +1,20 @@
 package io.github.invince.taskengine.task.local;
+import io.github.invince.taskengine.api.FatalTaskException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.invince.taskengine.EngineConfig;
-import io.github.invince.taskengine.ForkId;
-import io.github.invince.taskengine.ForkOptions;
-import io.github.invince.taskengine.HandlerRegistry;
-import io.github.invince.taskengine.JoinState;
-import io.github.invince.taskengine.RetryPolicy;
-import io.github.invince.taskengine.RetryableTaskException;
-import io.github.invince.taskengine.SpawnMode;
+import io.github.invince.taskengine.api.EngineConfig;
+import io.github.invince.taskengine.model.ForkId;
+import io.github.invince.taskengine.api.ForkOptions;
+import io.github.invince.taskengine.api.HandlerRegistry;
+import io.github.invince.taskengine.model.JoinState;
+import io.github.invince.taskengine.model.RetryPolicy;
+import io.github.invince.taskengine.api.RetryableTaskException;
+import io.github.invince.taskengine.model.SpawnMode;
 import io.github.invince.taskengine.TaskEngine;
-import io.github.invince.taskengine.TaskOptions;
-import io.github.invince.taskengine.TaskType;
+import io.github.invince.taskengine.api.TaskOptions;
+import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
 import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.worker.local.LocalWorkerBackendOps;
@@ -80,7 +81,7 @@ class LocalEngineTest {
     @Test
     void fatalFailureLandsInFailures() {
         var bad = TaskType.of("demo.bad", String.class, String.class, (in, ctx) -> {
-            throw new io.github.invince.taskengine.FatalTaskException("nope");
+            throw new io.github.invince.taskengine.api.FatalTaskException("nope");
         });
         engine = newEngine(HandlerRegistry.of(bad));
         engine.start();

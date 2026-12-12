@@ -1,7 +1,7 @@
 package io.github.invince.taskengine.spring;
 
-import io.github.invince.taskengine.EngineConfig;
-import io.github.invince.taskengine.HandlerRegistry;
+import io.github.invince.taskengine.api.EngineConfig;
+import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.engine.StandardEngineBackendFactory;

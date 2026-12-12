@@ -1,16 +1,18 @@
 package io.github.invince.taskengine.engine;
+import io.github.invince.taskengine.api.ForkClosedException;
+import io.github.invince.taskengine.model.TaskId;
 
-import io.github.invince.taskengine.Delivery;
-import io.github.invince.taskengine.Envelope;
-import io.github.invince.taskengine.ForkSnapshot;
-import io.github.invince.taskengine.ForkSpec;
-import io.github.invince.taskengine.ForkState;
-import io.github.invince.taskengine.TaskError;
-import io.github.invince.taskengine.TaskRecord;
-import io.github.invince.taskengine.TaskState;
-import io.github.invince.taskengine.TransitionPlan;
-import io.github.invince.taskengine.TransitionPlan.Mutation;
-import io.github.invince.taskengine.VersionGuard;
+import io.github.invince.taskengine.model.Delivery;
+import io.github.invince.taskengine.model.Envelope;
+import io.github.invince.taskengine.model.ForkSnapshot;
+import io.github.invince.taskengine.model.ForkSpec;
+import io.github.invince.taskengine.model.ForkState;
+import io.github.invince.taskengine.model.TaskError;
+import io.github.invince.taskengine.model.TaskRecord;
+import io.github.invince.taskengine.model.TaskState;
+import io.github.invince.taskengine.spi.TransitionPlan;
+import io.github.invince.taskengine.spi.TransitionPlan.Mutation;
+import io.github.invince.taskengine.spi.VersionGuard;
 import java.time.Instant;
 import java.util.List;
 
@@ -42,7 +44,7 @@ public final class LedgerPolicy {
     /** Submit outcome handled by caller for dedupe; this plans the fresh-submit case. */
     public TransitionPlan planSubmit(ForkSnapshot snap, Envelope env) {
         if (snap.state() != ForkState.OPEN) {
-            throw new io.github.invince.taskengine.ForkClosedException(
+            throw new io.github.invince.taskengine.api.ForkClosedException(
                     "fork " + snap.forkId() + " is " + snap.state());
         }
         if (snap.submitted() >= snap.maxTasks()) {
@@ -120,7 +122,7 @@ public final class LedgerPolicy {
     }
 
     /** Returns a plan only for not-started tasks; running tasks get a cancel marker plan. */
-    public Outcome planCancelTask(ForkSnapshot snap, io.github.invince.taskengine.TaskId taskId, TaskError reason) {
+    public Outcome planCancelTask(ForkSnapshot snap, io.github.invince.taskengine.model.TaskId taskId, TaskError reason) {
         TaskRecord rec = snap.task(taskId);
         if (rec == null || isTerminal(rec.state())) return Outcome.stale();
         Instant now = Instant.now();

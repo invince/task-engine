@@ -1,27 +1,29 @@
 package io.github.invince.taskengine.engine;
+import io.github.invince.taskengine.api.TaskCancelledException;
+import io.github.invince.taskengine.model.ResultMode;
 
-import io.github.invince.taskengine.EncodedResult;
-import io.github.invince.taskengine.Fork;
-import io.github.invince.taskengine.ForkId;
-import io.github.invince.taskengine.ForkOptions;
-import io.github.invince.taskengine.ForkSnapshot;
-import io.github.invince.taskengine.ForkSpec;
-import io.github.invince.taskengine.ForkState;
-import io.github.invince.taskengine.ForkStatus;
-import io.github.invince.taskengine.JoinOptions;
-import io.github.invince.taskengine.JoinResult;
-import io.github.invince.taskengine.JoinState;
-import io.github.invince.taskengine.SnapshotProjection;
-import io.github.invince.taskengine.TaskError;
-import io.github.invince.taskengine.TaskFailure;
-import io.github.invince.taskengine.TaskHandle;
-import io.github.invince.taskengine.TaskId;
-import io.github.invince.taskengine.TaskOptions;
-import io.github.invince.taskengine.TaskRecord;
-import io.github.invince.taskengine.TaskRef;
-import io.github.invince.taskengine.TaskResult;
-import io.github.invince.taskengine.TaskState;
-import io.github.invince.taskengine.TaskType;
+import io.github.invince.taskengine.spi.EncodedResult;
+import io.github.invince.taskengine.api.Fork;
+import io.github.invince.taskengine.model.ForkId;
+import io.github.invince.taskengine.api.ForkOptions;
+import io.github.invince.taskengine.model.ForkSnapshot;
+import io.github.invince.taskengine.model.ForkSpec;
+import io.github.invince.taskengine.model.ForkState;
+import io.github.invince.taskengine.api.ForkStatus;
+import io.github.invince.taskengine.api.JoinOptions;
+import io.github.invince.taskengine.api.JoinResult;
+import io.github.invince.taskengine.model.JoinState;
+import io.github.invince.taskengine.model.SnapshotProjection;
+import io.github.invince.taskengine.model.TaskError;
+import io.github.invince.taskengine.api.TaskFailure;
+import io.github.invince.taskengine.api.TaskHandle;
+import io.github.invince.taskengine.model.TaskId;
+import io.github.invince.taskengine.api.TaskOptions;
+import io.github.invince.taskengine.model.TaskRecord;
+import io.github.invince.taskengine.api.TaskRef;
+import io.github.invince.taskengine.api.TaskResult;
+import io.github.invince.taskengine.model.TaskState;
+import io.github.invince.taskengine.api.TaskType;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -129,7 +131,7 @@ final class ForkImpl<R> implements Fork<R> {
 
     private JoinResult<R> buildResult(ForkSnapshot snap, JoinState state, Duration elapsed) {
         Map<TaskId, TaskRecord> tasks = snap.tasks();
-        List<EncodedResult> stored = options.resultMode() == io.github.invince.taskengine.ResultMode.NONE
+        List<EncodedResult> stored = options.resultMode() == io.github.invince.taskengine.model.ResultMode.NONE
                 ? List.of() : engine.ledger().results(forkId, 0, Integer.MAX_VALUE);
         List<TaskResult<R>> results = new ArrayList<>();
         for (EncodedResult er : stored) {
@@ -166,7 +168,7 @@ final class ForkImpl<R> implements Fork<R> {
     }
 
     private static String TaskCancelledName() {
-        return io.github.invince.taskengine.TaskCancelledException.class.getName();
+        return io.github.invince.taskengine.api.TaskCancelledException.class.getName();
     }
 
     @Override

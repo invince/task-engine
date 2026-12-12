@@ -1,7 +1,7 @@
 package io.github.invince.taskengine.lifecycle;
 
-import io.github.invince.taskengine.TaskContext;
-import io.github.invince.taskengine.TaskRef;
+import io.github.invince.taskengine.api.TaskContext;
+import io.github.invince.taskengine.api.TaskRef;
 
 /**
  * Per-task lifecycle hooks, registered in code (never carried by the payload).

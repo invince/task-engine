@@ -1,19 +1,20 @@
 package io.github.invince.taskengine.engine;
+import io.github.invince.taskengine.model.RetryPolicy;
 
-import io.github.invince.taskengine.ClaimRequest;
-import io.github.invince.taskengine.Completion;
-import io.github.invince.taskengine.Delivery;
-import io.github.invince.taskengine.FatalTaskException;
-import io.github.invince.taskengine.ForkLedger;
-import io.github.invince.taskengine.RetryableTaskException;
-import io.github.invince.taskengine.TaskCancelledException;
-import io.github.invince.taskengine.TaskContext;
-import io.github.invince.taskengine.TaskError;
-import io.github.invince.taskengine.TaskHandler;
-import io.github.invince.taskengine.TaskState;
-import io.github.invince.taskengine.TaskTimeoutException;
-import io.github.invince.taskengine.TaskType;
-import io.github.invince.taskengine.WorkerKind;
+import io.github.invince.taskengine.model.ClaimRequest;
+import io.github.invince.taskengine.spi.Completion;
+import io.github.invince.taskengine.model.Delivery;
+import io.github.invince.taskengine.api.FatalTaskException;
+import io.github.invince.taskengine.spi.ForkLedger;
+import io.github.invince.taskengine.api.RetryableTaskException;
+import io.github.invince.taskengine.api.TaskCancelledException;
+import io.github.invince.taskengine.api.TaskContext;
+import io.github.invince.taskengine.model.TaskError;
+import io.github.invince.taskengine.api.TaskHandler;
+import io.github.invince.taskengine.model.TaskState;
+import io.github.invince.taskengine.api.TaskTimeoutException;
+import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.model.WorkerKind;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.lifecycle.TaskOutcome;
 import java.time.Duration;
@@ -208,7 +209,7 @@ final class WorkerLoop {
         return policy != null && delivery.effectiveAttempt() < policy.maxAttempts();
     }
 
-    private Duration backoff(io.github.invince.taskengine.RetryPolicy policy, int nextAttempt) {
+    private Duration backoff(io.github.invince.taskengine.model.RetryPolicy policy, int nextAttempt) {
         Duration base = policy.delayForAttempt(nextAttempt);
         if (base.isZero()) return Duration.ZERO;
         long jitter = ThreadLocalRandom.current().nextLong(0, Math.max(1, base.toMillis() / 5));

@@ -1,6 +1,6 @@
 package io.github.invince.taskengine.task.local;
 
-import io.github.invince.taskengine.Codec;
+import io.github.invince.taskengine.spi.Codec;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;

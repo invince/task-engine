@@ -1,9 +1,9 @@
 package io.github.invince.taskengine.engine;
 
-import io.github.invince.taskengine.EngineBackend;
-import io.github.invince.taskengine.NoOpWorkerBackendOps;
-import io.github.invince.taskengine.TaskBackendOps;
-import io.github.invince.taskengine.WorkerBackendOps;
+import io.github.invince.taskengine.spi.EngineBackend;
+import io.github.invince.taskengine.spi.NoOpWorkerBackendOps;
+import io.github.invince.taskengine.spi.TaskBackendOps;
+import io.github.invince.taskengine.spi.WorkerBackendOps;
 import java.util.Objects;
 
 /** Assembles the standard adapters over a concrete backend pair. */

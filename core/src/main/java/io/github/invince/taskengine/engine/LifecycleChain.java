@@ -1,7 +1,7 @@
 package io.github.invince.taskengine.engine;
 
-import io.github.invince.taskengine.TaskContext;
-import io.github.invince.taskengine.TaskRef;
+import io.github.invince.taskengine.api.TaskContext;
+import io.github.invince.taskengine.api.TaskRef;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.lifecycle.TaskOutcome;
 import java.util.ArrayList;

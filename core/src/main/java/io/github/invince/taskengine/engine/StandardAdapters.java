@@ -1,20 +1,20 @@
 package io.github.invince.taskengine.engine;
 
-import io.github.invince.taskengine.BrokerStatus;
-import io.github.invince.taskengine.ClaimRequest;
-import io.github.invince.taskengine.Completion;
-import io.github.invince.taskengine.DelayScheduler;
-import io.github.invince.taskengine.Delivery;
-import io.github.invince.taskengine.EngineBackend;
-import io.github.invince.taskengine.Envelope;
-import io.github.invince.taskengine.NackAction;
-import io.github.invince.taskengine.NoOpWorkerBackendOps;
-import io.github.invince.taskengine.SignalBus;
-import io.github.invince.taskengine.Subscription;
-import io.github.invince.taskengine.TaskBackendCapabilities;
-import io.github.invince.taskengine.TaskBackendOps;
-import io.github.invince.taskengine.TaskBroker;
-import io.github.invince.taskengine.WorkerBackendOps;
+import io.github.invince.taskengine.model.BrokerStatus;
+import io.github.invince.taskengine.model.ClaimRequest;
+import io.github.invince.taskengine.spi.Completion;
+import io.github.invince.taskengine.spi.DelayScheduler;
+import io.github.invince.taskengine.model.Delivery;
+import io.github.invince.taskengine.spi.EngineBackend;
+import io.github.invince.taskengine.model.Envelope;
+import io.github.invince.taskengine.model.NackAction;
+import io.github.invince.taskengine.spi.NoOpWorkerBackendOps;
+import io.github.invince.taskengine.spi.SignalBus;
+import io.github.invince.taskengine.model.Subscription;
+import io.github.invince.taskengine.spi.TaskBackendCapabilities;
+import io.github.invince.taskengine.spi.TaskBackendOps;
+import io.github.invince.taskengine.spi.TaskBroker;
+import io.github.invince.taskengine.spi.WorkerBackendOps;
 import java.time.Instant;
 import java.util.function.Consumer;
 

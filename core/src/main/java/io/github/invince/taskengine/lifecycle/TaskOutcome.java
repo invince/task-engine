@@ -1,7 +1,7 @@
 package io.github.invince.taskengine.lifecycle;
 
-import io.github.invince.taskengine.TaskId;
-import io.github.invince.taskengine.TaskState;
+import io.github.invince.taskengine.model.TaskId;
+import io.github.invince.taskengine.model.TaskState;
 import java.time.Instant;
 
 /** Terminal (or retry-scheduled) outcome handed to afterExecute. */

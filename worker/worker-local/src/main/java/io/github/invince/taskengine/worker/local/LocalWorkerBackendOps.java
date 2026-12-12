@@ -1,15 +1,15 @@
 package io.github.invince.taskengine.worker.local;
 
-import io.github.invince.taskengine.StopMode;
-import io.github.invince.taskengine.WorkerBackendCapabilities;
-import io.github.invince.taskengine.WorkerBackendOps;
-import io.github.invince.taskengine.WorkerHandle;
-import io.github.invince.taskengine.WorkerInfo;
-import io.github.invince.taskengine.WorkerKind;
-import io.github.invince.taskengine.WorkerQuery;
-import io.github.invince.taskengine.WorkerSpec;
-import io.github.invince.taskengine.WorkerState;
-import io.github.invince.taskengine.WorkerStats;
+import io.github.invince.taskengine.model.StopMode;
+import io.github.invince.taskengine.spi.WorkerBackendCapabilities;
+import io.github.invince.taskengine.spi.WorkerBackendOps;
+import io.github.invince.taskengine.spi.WorkerHandle;
+import io.github.invince.taskengine.spi.WorkerInfo;
+import io.github.invince.taskengine.model.WorkerKind;
+import io.github.invince.taskengine.spi.WorkerQuery;
+import io.github.invince.taskengine.spi.WorkerSpec;
+import io.github.invince.taskengine.model.WorkerState;
+import io.github.invince.taskengine.spi.WorkerStats;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;

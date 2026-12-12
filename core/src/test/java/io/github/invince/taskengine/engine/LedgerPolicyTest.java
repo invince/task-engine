@@ -1,4 +1,7 @@
 package io.github.invince.taskengine.engine;
+import io.github.invince.taskengine.api.Priority;
+import io.github.invince.taskengine.model.ResultMode;
+import io.github.invince.taskengine.model.TaskError;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -6,17 +9,17 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.invince.taskengine.Delivery;
-import io.github.invince.taskengine.Envelope;
-import io.github.invince.taskengine.ForkClosedException;
-import io.github.invince.taskengine.ForkId;
-import io.github.invince.taskengine.ForkSnapshot;
-import io.github.invince.taskengine.ForkState;
-import io.github.invince.taskengine.RetryPolicy;
-import io.github.invince.taskengine.TaskId;
-import io.github.invince.taskengine.TaskRecord;
-import io.github.invince.taskengine.TaskState;
-import io.github.invince.taskengine.TransitionPlan;
+import io.github.invince.taskengine.model.Delivery;
+import io.github.invince.taskengine.model.Envelope;
+import io.github.invince.taskengine.api.ForkClosedException;
+import io.github.invince.taskengine.model.ForkId;
+import io.github.invince.taskengine.model.ForkSnapshot;
+import io.github.invince.taskengine.model.ForkState;
+import io.github.invince.taskengine.model.RetryPolicy;
+import io.github.invince.taskengine.model.TaskId;
+import io.github.invince.taskengine.model.TaskRecord;
+import io.github.invince.taskengine.model.TaskState;
+import io.github.invince.taskengine.spi.TransitionPlan;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -31,13 +34,13 @@ class LedgerPolicyTest {
     private Envelope envelope() {
         return new Envelope(task, fork, "demo.echo", 0, 1, "in",
                 RetryPolicy.exponential(3, Duration.ofMillis(10)),
-                null, io.github.invince.taskengine.Priority.NORMAL, null,
+                null, io.github.invince.taskengine.api.Priority.NORMAL, null,
                 Map.of(), Instant.now(), null);
     }
 
     private ForkSnapshot snapshot(ForkState state, long pending, Map<TaskId, TaskRecord> tasks) {
         return new ForkSnapshot(fork, 7, state, tasks.size(), pending, 0, 0, 0, 0,
-                tasks.size(), 1000, io.github.invince.taskengine.ResultMode.AGGREGATE,
+                tasks.size(), 1000, io.github.invince.taskengine.model.ResultMode.AGGREGATE,
                 Instant.now(), null, null, tasks, java.util.Set.of());
     }
 
@@ -83,7 +86,7 @@ class LedgerPolicyTest {
     @Test
     void retryKeepsPendingAndSchedulesDelayedCopy() {
         var snap = snapshot(ForkState.SEALED, 1, Map.of(task, record(TaskState.RUNNING, 1)));
-        var err = io.github.invince.taskengine.TaskError.of(new RuntimeException("boom"), true);
+        var err = io.github.invince.taskengine.model.TaskError.of(new RuntimeException("boom"), true);
         var outcome = policy.planRetry(snap, new Delivery(envelope(), "d1", 1, "worker-1"),
                 err, Instant.now().plusSeconds(1));
         assertEquals(LedgerPolicy.TransitionKind.APPLIED, outcome.kind());
@@ -98,7 +101,7 @@ class LedgerPolicyTest {
     @Test
     void failWritesDeadLetter() {
         var snap = snapshot(ForkState.SEALED, 1, Map.of(task, record(TaskState.RUNNING, 1)));
-        var err = io.github.invince.taskengine.TaskError.of(new RuntimeException("bad"), false);
+        var err = io.github.invince.taskengine.model.TaskError.of(new RuntimeException("bad"), false);
         var outcome = policy.planFail(snap, new Delivery(envelope(), "d1", 1, "worker-1"), err);
         assertTrue(outcome.plan().mutations().stream()
                 .anyMatch(m -> m instanceof TransitionPlan.Mutation.WriteDeadLetter));

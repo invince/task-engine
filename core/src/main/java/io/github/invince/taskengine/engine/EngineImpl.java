@@ -1,24 +1,27 @@
 package io.github.invince.taskengine.engine;
+import io.github.invince.taskengine.api.DrainResult;
+import io.github.invince.taskengine.api.TaskOptions;
+import io.github.invince.taskengine.model.TaskId;
 
-import io.github.invince.taskengine.BrokerStatus;
-import io.github.invince.taskengine.Codec;
-import io.github.invince.taskengine.Delivery;
-import io.github.invince.taskengine.EngineBackend;
-import io.github.invince.taskengine.EngineConfig;
-import io.github.invince.taskengine.EngineStatus;
-import io.github.invince.taskengine.Envelope;
-import io.github.invince.taskengine.Fork;
-import io.github.invince.taskengine.ForkId;
-import io.github.invince.taskengine.ForkLedger;
-import io.github.invince.taskengine.ForkOptions;
-import io.github.invince.taskengine.HandlerRegistry;
-import io.github.invince.taskengine.RetryPolicy;
-import io.github.invince.taskengine.Role;
-import io.github.invince.taskengine.TaskBroker;
+import io.github.invince.taskengine.model.BrokerStatus;
+import io.github.invince.taskengine.spi.Codec;
+import io.github.invince.taskengine.model.Delivery;
+import io.github.invince.taskengine.spi.EngineBackend;
+import io.github.invince.taskengine.api.EngineConfig;
+import io.github.invince.taskengine.api.EngineStatus;
+import io.github.invince.taskengine.model.Envelope;
+import io.github.invince.taskengine.api.Fork;
+import io.github.invince.taskengine.model.ForkId;
+import io.github.invince.taskengine.spi.ForkLedger;
+import io.github.invince.taskengine.api.ForkOptions;
+import io.github.invince.taskengine.api.HandlerRegistry;
+import io.github.invince.taskengine.model.RetryPolicy;
+import io.github.invince.taskengine.model.Role;
+import io.github.invince.taskengine.spi.TaskBroker;
 import io.github.invince.taskengine.TaskEngine;
-import io.github.invince.taskengine.TaskRef;
-import io.github.invince.taskengine.TaskType;
-import io.github.invince.taskengine.WorkerKind;
+import io.github.invince.taskengine.api.TaskRef;
+import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.model.WorkerKind;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import java.time.Duration;
 import java.util.List;
@@ -184,7 +187,7 @@ public final class EngineImpl implements TaskEngine {
     @Override public void retire() { supervisor.retire(); }
 
     @Override
-    public io.github.invince.taskengine.DrainResult drain(Duration timeout) {
+    public io.github.invince.taskengine.api.DrainResult drain(Duration timeout) {
         paused.set(true);
         long deadline = System.nanoTime() + timeout.toNanos();
         BrokerStatus status = backend.broker().status();
@@ -193,7 +196,7 @@ public final class EngineImpl implements TaskEngine {
             if (status.ready() == 0 && inFlight.get() == 0 && status.delayed() == 0) break;
             try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
-        return new io.github.invince.taskengine.DrainResult(
+        return new io.github.invince.taskengine.api.DrainResult(
                 status.ready(), inFlight.get(), status.delayed(), 0);
     }
 
@@ -231,8 +234,8 @@ public final class EngineImpl implements TaskEngine {
 
     boolean isDirectPayload() { return "local-direct".equals(codec.contentType()); }
 
-    Envelope buildEnvelope(io.github.invince.taskengine.TaskId taskId, Fork<?> fork, TaskType<?, ?> type,
-                           Object payload, io.github.invince.taskengine.TaskOptions options) {
+    Envelope buildEnvelope(io.github.invince.taskengine.model.TaskId taskId, Fork<?> fork, TaskType<?, ?> type,
+                           Object payload, io.github.invince.taskengine.api.TaskOptions options) {
         RetryPolicy policy = options.retryPolicy() != null ? options.retryPolicy()
                 : type.retryPolicy() != null ? type.retryPolicy() : config.defaultRetry();
         if (policy.maxAttempts() > 10_000) {

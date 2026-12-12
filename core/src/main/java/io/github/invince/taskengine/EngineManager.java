@@ -1,4 +1,5 @@
 package io.github.invince.taskengine;
+import io.github.invince.taskengine.api.EngineStatus;
 
 import java.time.Duration;
 import java.time.Instant;
