@@ -1056,7 +1056,7 @@ Job 引导等进程级场景。supervisor 周期用 `WorkerBackendOps.list()` �
 | `LAZY + PERMANENT + maxSlots=-1` | 合法但告警：槽位只增不减，峰值决定常驻规模 |
 | `LAZY + ONESHOT + maxSlots=-1` | 典型弹性临时池 |
 
-扩缩策略：supervisor 本身**双向加减**（期望数可增可减、周期对账）；实际能否减由后端能力决定——`K8sWorkerBackendOps` 对 PERMANENT 只增不减（`stop` 不支持，见 §4.7），增到上限即停，这也是业界常用的只增不减策略；`Local`（关线程）与 ONESHOT（删 Job/自毁）可回收。弹性策略启用时须配 drain 保障。
+扩缩策略：supervisor 本身**双向加减**（期望数可增可减、周期对账）；实际能否减由后端能力决定——库内 K8s 后端两种 kind 都可回收（删 Job 精确到单个 worker，见 §4.7）；只有外部 Deployment 托管形态下 PERMANENT 不由库缩减。`Local`（关线程）同样可回收。弹性策略启用时须配 drain 保障。
 
 期望的算法与管理范围：期望数由队列存量持续计算得出（ready/inFlight/delayed 与上限、目标水位），不是外部消息——减触发于存量持续走低（带滞回/冷却防震荡）或显式事件（pause/retire/stop 把期望清零）。管理范围是**本 queue 的全部实际 worker**（经 `list()` 看到多少算多少，别副本拉的也算进 actual），不是仅自己 spawn 的；执行上通常只 stop 自己决策要停的对象。
 
