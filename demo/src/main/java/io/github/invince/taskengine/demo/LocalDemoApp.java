@@ -17,8 +17,26 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Demo-level end-to-end check of the local task backend + local worker backend:
- * batch fork/join, a flaky task that succeeds on retry, and a single call().
+ * Demo-level end-to-end check of the local task backend + local worker backend.
+ *
+ * <p>Purpose: prove the minimal loop works on the local stack alone —
+ * submit, claim, execute, ledger bookkeeping, join — without Redis or Spring.
+ *
+ * <p>Inputs (three scenarios, one shared local engine):
+ * <ol>
+ *   <li>batch: three {@code LoadReq}s (O-1, O-2, O-3) in one sealed fork;</li>
+ *   <li>retry: one {@code "job"} via a flaky type that fails its first attempt;</li>
+ *   <li>call: one {@code LoadReq(O-9)} via single-task {@code engine.call}.</li>
+ * </ol>
+ *
+ * <p>Expected output:
+ * <pre>
+ * batch results=[data-O-1, data-O-2, data-O-3]
+ * retry attempts=2 value=ok-job
+ * call result=data-O-9
+ * DEMO OK
+ * </pre>
+ * Any mismatch prints {@code DEMO FAILED (n)} and main exits non-zero.
  */
 public final class LocalDemoApp {
 
