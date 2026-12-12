@@ -18,6 +18,7 @@
 | **TaskHandle&lt;O&gt;** | `TaskRef` + 每任务 `CompletableFuture<O>`（仅 `PER_TASK` 结果模式）。 |
 | **Link** | 父 fork 对子 fork 的等待义务：父 fork 的 pending 计数包含它。 |
 | **Attempt** | 执行尝试序号，从 1 开始；作为 fencing token。 |
+| **Delivery** | 一次物理投递：`envelope + deliveryId + deliveryCount + consumerId`；`effectiveAttempt = max(envelope.attempt, deliveryCount)` 供 fencing。claim 产生、complete/discard 终结，renew 延长其租约。 |
 | **Lease / Visibility** | worker 对一条消息的租约；超时后可被其他 worker 重新领取。 |
 | **Ledger** | 权威状态：fork 计数、任务终态、结果。不是缓存。 |
 
@@ -642,6 +643,11 @@ final class StandardForkLedger implements ForkLedger {
 ### 4.1 TaskBroker
 
 ```java
+public record Delivery(Envelope envelope, String deliveryId, int deliveryCount, String consumerId) {
+    /** Effective attempt for fencing: newer of envelope attempt and delivery count. */
+    public int effectiveAttempt() { return Math.max(envelope.attempt(), deliveryCount); }
+}
+
 public interface TaskBroker extends AutoCloseable {
     Delivery claim(ClaimRequest request) throws InterruptedException;
     void renew(Delivery delivery);
