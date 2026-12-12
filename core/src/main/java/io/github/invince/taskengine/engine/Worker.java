@@ -60,6 +60,11 @@ final class Worker {
                     reason = supervisor.isStopping() ? WorkerSupervisor.ExitReason.RETIRED
                             : WorkerSupervisor.ExitReason.CRASHED;
                     break;
+                } catch (RuntimeException e) {
+                    // Transient backend errors (e.g. Redis disconnects) must not kill the slot.
+                    log.warn("claim failed, backing off (consumer={})", consumerId, e);
+                    try { Thread.sleep(50); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                    continue;
                 }
                 if (delivery != null) {
                     engine.registerInFlight(delivery);
