@@ -77,6 +77,10 @@ public final class EngineImpl implements TaskEngine {
         inFlight.incrementAndGet();
     }
 
+    boolean isConsumerBusy(String consumerId) {
+        return inFlightDeliveries.values().stream().anyMatch(d -> consumerId.equals(d.consumerId()));
+    }
+
     void unregisterInFlight(Delivery d) {
         if (inFlightDeliveries.remove(d.deliveryId()) != null) inFlight.decrementAndGet();
     }

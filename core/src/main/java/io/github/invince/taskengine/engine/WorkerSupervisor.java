@@ -32,6 +32,7 @@ final class WorkerSupervisor {
     private final EngineImpl engine;
     private final WorkerBackendOps workerOps;
     private final Map<String, Slot> slots = new ConcurrentHashMap<>();
+    private final java.util.Set<String> stoppingConsumers = ConcurrentHashMap.newKeySet();
     private final AtomicInteger slotSeq = new AtomicInteger();
     private final CompletableFuture<Void> quiescence = new CompletableFuture<>();
     private volatile boolean retiring;
@@ -71,6 +72,36 @@ final class WorkerSupervisor {
         for (int i = 0; i < deficit; i++) {
             if (!spawnOneLocked(kind)) break;
         }
+        int excess = slots.size() - (int) Math.min(Integer.MAX_VALUE, desired);
+        if (excess > 0) recycleExcessLocked(kind, excess);
+    }
+
+    /** Stops surplus slots one by one (idle slots first); removal happens on their exit callback. */
+    private void recycleExcessLocked(WorkerKind kind, int excess) {
+        if (!workerOps.capabilities().canStop(kind)) {
+            log.debug("desired decrease not executed: backend cannot stop kind={} queue={}",
+                    kind, engine.config().queue());
+            return;
+        }
+        List<Slot> candidates = new ArrayList<>(slots.values());
+        candidates.sort((a, b) -> Boolean.compare(engine.isConsumerBusy(a.consumerId()),
+                engine.isConsumerBusy(b.consumerId())));
+        int stopped = 0;
+        for (Slot slot : candidates) {
+            if (stopped >= excess) break;
+            if (slot.handle() == null || !stoppingConsumers.add(slot.consumerId())) continue;
+            stopOneSlot(slot, StopMode.GRACEFUL);
+            stopped++;
+        }
+    }
+
+    void stopOneSlot(Slot slot, StopMode mode) {
+        try {
+            workerOps.stop(slot.handle(), mode);
+        } catch (RuntimeException e) {
+            stoppingConsumers.remove(slot.consumerId());
+            log.warn("worker stop failed handle={}", slot.handle(), e);
+        }
     }
 
     synchronized boolean requestWorker(WorkerKind kind) {
@@ -97,6 +128,7 @@ final class WorkerSupervisor {
             return true;
         } catch (RuntimeException e) {
             slots.remove(consumerId);
+            stoppingConsumers.remove(consumerId);
             log.warn("spawn failed kind={} queue={}", kind, engine.config().queue(), e);
             return false;
         }
@@ -105,6 +137,7 @@ final class WorkerSupervisor {
     void onWorkerExit(String consumerId, ExitReason reason) {
         synchronized (this) {
             slots.remove(consumerId);
+            stoppingConsumers.remove(consumerId);
             log.debug("worker exit consumer={} reason={} activeSlots={}", consumerId, reason, slots.size());
             if (retiring || stopping) {
                 checkQuiescenceLocked();
