@@ -68,7 +68,7 @@ task-engine/（parent）
     task-engine-task-redis            # Redis Streams + Lua（RedisTaskBackendOps）
   worker/                             # worker 级后端
     task-engine-worker-local          # LocalWorkerBackendOps（线程）
-    task-engine-worker-k8s            # K8sWorkerBackendOps（建 Job / replica++，可选）
+    task-engine-worker-k8s            # K8sWorkerBackendOps（一 worker 一 Job，可选）
   codec/
     task-engine-codec-jackson         # Jackson JSON/CBOR 实现（SPI 在 core）
   task-engine-spring-boot-starter     # 瘦 starter：默认捆绑 core + task-local + worker-local + codec-jackson

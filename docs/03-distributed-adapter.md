@@ -418,9 +418,8 @@ XAUTOCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId>
 
 **自动扩缩容**
 
-- v2 core 只定义 `WorkerBackendOps` 接口、不依赖 K8s 客户端；可选模块 `task-engine-k8s` 提供真实现（建 Job / 增减 replica），或装 `NoOpWorkerBackendOps` 交给外部扩缩。两种队列形态用同一份 worker 程序表达：
-  常驻队列用长驻 worker + KEDA/HPA 按 stream lag 扩缩容
-  （`EAGER + PERMANENT`）；大任务队列用外部 scaler 按 backlog 拉起
+- v2 core 只定义 `WorkerBackendOps` 接口、不依赖 K8s 客户端；可选模块 `task-engine-k8s` 提供真实现（两种 kind 都是 Job-per-worker 建 Pod，差别只在 Pod 内 loop 是否常驻），或装 `NoOpWorkerBackendOps` 交给外部扩缩（如 Deployment + KEDA/HPA）。两种队列形态用同一份 worker 程序表达：
+  常驻队列用长驻 worker（`EAGER + PERMANENT`，可由库内后端增减 Job、也可外部托管 Deployment）；大任务队列按 backlog 拉起
   oneshot Job（`LAZY + ONESHOT`，单任务单 Pod）。缩容时先 `pause`/drain，
   让在途任务完成。进程内槽位管理见 `01` §5.2。
 

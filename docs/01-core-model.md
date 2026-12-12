@@ -827,15 +827,15 @@ public interface Codec {
 - 实现三件套：`LocalWorkerBackendOps`（core 必做默认：开虚拟线程）、`K8sWorkerBackendOps`（可选模块 `task-engine-k8s`：建 Job / 增减 Deployment replica）、`NoOpWorkerBackendOps`（外部托管模式：`spawnSupported=false`，`EAGER` 期望须 fail-fast 或显式降级）。
 - `WorkerSupervisor` 只做策略：按需求算期望数、调 `spawn/stop`、周期用 `list()` 对账 desired vs actual；执行细节（线程/Pod）全在 worker 后端。
 - 安全：spawn 型实现只允许受信节点启用，最小 RBAC；禁止由任务消息隐式触发建 Job。
-- **`K8sWorkerBackendOps` 落点**（fabric8，配置含 namespace 与模板）：`spawn(PERMANENT)` = 对既有 Deployment 做 replica 增量（patch scale）；`spawn(ONESHOT)` = 按模板建 Job（镜像/启动命令/env 含 queue+kind），Job 名由 `idempotencyKey` 确定性生成（清洗+哈希后缀 ≤63 字符），已存在（`AlreadyExists`）直接返回既有 handle——spawn 重试幂等。`stop` = 缩 replica / 删 Job（优雅终止靠 pod 生命周期先 drain，任务租约兜底）。`list/stats` = 按 label（`iw2-queue`/`iw2-kind`）列 Pod 并把 phase 映为 `STARTING/RUNNING`，常驻形态另读 Deployment status。K8s API 不可用时 spawn 抛后端异常，由 supervisor 退避后 reconcile 重试，不静默假装成功。
+- **`K8sWorkerBackendOps` 落点**（fabric8，配置含 namespace 与模板）：`spawn(PERMANENT)` 与 `spawn(ONESHOT)` **同一provisioning形态：一张 Job = 一个 worker**（Pod 内部差别只在 loop 是否持续，见 §5.1），Job 名由 `idempotencyKey` 确定性生成（清洗+哈希后缀 ≤63 字符），已存在（`AlreadyExists`）直接返回既有 handle——spawn 重试幂等；如此单个 worker 的开关精确可控（删哪张 Job、停哪个 worker 都明确）。`stop` = 删该 Job（优雅终止靠 pod 生命周期先 drain，任务租约兜底）。既有 Deployment 增减 replica 不由本后端做（见下方缩容条）。`list/stats` = 按 label（`iw2-queue`/`iw2-kind`）列 Pod 并把 phase 映为 `STARTING/RUNNING`，常驻形态另读 Deployment status。K8s API 不可用时 spawn 抛后端异常，由 supervisor 退避后 reconcile 重试，不静默假装成功。
 - **只在控制节点装**：装 `K8sWorkerBackendOps` 的是发号施令的节点（master/scaler engine）；worker Pod 与控制节点用**同一套 K8s 装配**（`K8sWorkerBackendOps`），只是 `role=WORKER` 时不再向集群 provision 新 worker；`LocalWorkerBackendOps` 只出现在纯本地模式（worker 与 engine 同 JVM、出生地是线程）。Pod 内的 Worker 跑完即主程序退出、线程连带终结，没有独立的“关线程”动作。oneshot Pod 启动程序以 `WORKER + LAZY + ONESHOT + JOB_BOOTSTRAP` 起 engine，claim 到空/超时即 drain 退出，Job 的 `backoffLimit=0`（Pod 重启不等于 task 重试，重试归 ledger）、`ttlSecondsAfterFinished` 自动清理。
 - **回收与创建对称，都归 `WorkerBackendOps`**：`spawn` 新建 worker，`stop(handle)` 回收 worker（`GRACEFUL`=drain 后退出，`ABORT`=立即停、靠租约回收在途任务）。回收有两条路：① **supervisor 协调**：控制节点 decides 缩容时由后端执行 stop（本地关线程 / K8s 缩 replica 或删 Job）；② **worker 自毁**：oneshot worker 干完活自己 exit app（Pod 随之结束、Job 标记完成），无需任何 stop 调用，后端在 `list()` 对账时看到它自然消失。Pod 内部用什么线程模型是 worker 程序自己的事，不进该接口。
 - **数量对账归后端**：`list()/stats()` 的实现来源由后端决定——K8s 数 Pod、本地数线程登记表、也可把计数账落共享存储（Redis）做跨副本原子预留；接口上都是 `WorkerBackendOps` 的 `list/stats`，supervisor 只调它核对，不直连 K8s/Redis 计数。
 - **spawn 幂等与计数（定案）**：幂等键由 `hash(queue|kind|目标总数|期望代次)` 派生——同一次扩容意图的重试键不变（去重）、期望变化一代次+1换新键；`STARTING` 状态的 worker 计入实际数（防启动间隙重复超拉），但超过启动宽限（默认 2 分钟，可配）仍未就绪的按失败剔除出实际、告警并重新补拉（K8s 侧一并清掉卡死 Pod）。
-- **能力按 kind 声明**：`WorkerBackendCapabilities` 须分别声明每种 kind 的 spawn/stop 支持。`K8sWorkerBackendOps` 只实现 PERMANENT 的增（replica++）与 ONESHOT 的回收（删 Job/自毁对账），**PERMANENT 的减不实现**（`stop` 对该 kind 抛不支持，或以能力位声明为 false）——supervisor 发起对该类 worker 的减请求时只记录不执行，实际数只增不减。
+- **能力按 kind 声明**：`WorkerBackendCapabilities` 须分别声明每种 kind 的 spawn/stop 支持。`K8sWorkerBackendOps` 两种 kind 都实现增与减：PERMANENT 以 Job-per-worker 形态建（Pod 内 loop 常驻），减即删对应 Job，开关精确到单个 worker，不依赖 Deployment replica 增减。
 - **回收的对账**：无论哪条回收路径，supervisor 周期用 `list()` 核对已无该 worker 即视为已回收，desired 与 actual 的偏差在下一轮 reconcile 补齐——自毁退出是正常收敛，不是异常信号。
 - **两种 kind 两套回收逻辑**：PERMANENT 是**主动式**——supervisor 决策缩容/退役时调 `stop`（本地关线程、K8s 不实现此路），对象常驻、需要被明确终结；ONESHOT 是**自毁式为主**——worker 干完一条/抽空即自己退出（线程终结或 Pod 完成），`stop` 只在叫停未开始的 spawn、ABORT 强停、清理卡死 handle 时介入。
-- **缩 replica 不保证选到闲置 Pod**：Deployment 控制器挑哪个 Pod 终止不由我们控制，所以安全靠每个 Pod 的终止处理——收到 SIGTERM 后先 `pause` 停止领取、drain 完在途再退出（`terminationGracePeriodSeconds` 要大于 drain 宽限期）；来不及 drain 的被强杀在途任务走租约回收。需要"只缩闲置"时才另做按空闲态挑 handle 的优化。不用 StatefulSet 冒充定向缩容：它按序号从大到小确定性删除、Pod 名稳定可寻址，解决"缩哪一个"但不解决"是否闲置"，且每 Pod 一块 PVC 对无状态 worker（账在 Redis/JDBC）是纯浪费。
+- **外部 Deployment 形态的缩容不保证选到闲置 Pod**（库内 Job-per-worker 形态无此问题，见上）：Deployment 控制器挑哪个 Pod 终止不由我们控制，所以安全靠每个 Pod 的终止处理——收到 SIGTERM 后先 `pause` 停止领取、drain 完在途再退出（`terminationGracePeriodSeconds` 要大于 drain 宽限期）；来不及 drain 的被强杀在途任务走租约回收。需要"只缩闲置"时才另做按空闲态挑 handle 的优化。不用 StatefulSet 冒充定向缩容：它按序号从大到小确定性删除、Pod 名稳定可寻址，解决"缩哪一个"但不解决"是否闲置"，且每 Pod 一块 PVC 对无状态 worker（账在 Redis/JDBC）是纯浪费。
 
 ## 5. 运行时
 
@@ -846,7 +846,7 @@ public interface Codec {
 ```
 submit ──(apply 入队, ready 0→1)──► 本 engine supervisor 收到需求信号(同步/对账)
   └─ 操作前 list() 核对实际数 ──► WorkerBackendOps.spawn(WorkerSpec)
-        本地: 开线程        K8s: 建 Job / replica++
+        本地: 开线程        K8s: 一 worker 一 Job
                                    │
         ┌──────────────────────────▼──────────────────────────┐
         │ Worker(统一 do-while, kind 只改 shouldContinue) │
@@ -1015,7 +1015,7 @@ flowchart TD
         D1 --> D2
         D2 -->|"本地/进程内"| T1["LocalWorkerBackendOps: 开线程(=一个 Worker 槽位)"]
         D2 -->|"K8s ONESHOT"| J1["K8sWorkerBackendOps: 建 Job(name 由幂等键派生)"]
-        D2 -->|"K8s PERMANENT"| J2["K8sWorkerBackendOps: Deployment replica++"]
+        D2 -->|"K8s PERMANENT"| J2["K8sWorkerBackendOps: 建 Job(一 worker 一 Job, loop 常驻)"]
     end
     subgraph RecycleP["回收 PERMANENT —— 主动式(决策在主 producer)"]
         P1["期望下降 / retire() / engine 关闭"]
