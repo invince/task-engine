@@ -682,8 +682,24 @@ public record BrokerStatus(
 
 ### 4.2 ForkLedger
 
-权威状态机，即 v2 的**任务管理组件**——**同时管两级**：fork 级（状态/计数/settle）与 task 级（每条 task 的状态/attempt/错误/结果引用），两者在 `apply(plan)` 同原子更新，这是不可拆分的原因。
-由 `StandardForkLedger` 实现，语义固定；backend 只提供 `snapshot/apply/results` 落盘。
+权威状态机，即 v2 的**任务管理组件**。
+
+**Ledger（数据）长什么样**——每个 fork 在账本里有三部分，物理形态见 `02` §2 / `03` §2：
+
+```
+Ledger(forkId)
+├── Fork 头: state / version / submitted/pending/succeeded/failed/cancelled/links 计数
+│            nextSequence / maxTasks / resultMode / retention 到期时间 / parent·children
+├── Task 记录 ×N: 每条 task 一行（state/attempt/sequence/typeId/幂等键/error/visibleAt/owner/起止时刻）
+│            只存状态、不存 payload（payload 在 broker 的信封里）
+└── Results: 每条成功结果一行带 sequence（NONE 模式为空）
+```
+
+**三者的分工（同名三层）**：数据层是 **Ledger** 本身；**`ForkLedger` 接口 + `StandardForkLedger`** 是记账窗口
+（`onSubmit/onStart/onSucceed/onRetry/onFail/seal/cancel`，先投影读、再算 plan、再 `apply`）；
+**`LedgerPolicy`** 是窗口里的纯函数规则手册（快照+事件 → plan，无 IO）。窗口与手册都在 core、只写一份；
+backend 只提供 `snapshot/apply/results` 落盘（Redis hash/list、JDBC 表、本地 map）。
+fork 级与 task 级同属一本账、同一 `apply` 原子更新，这是不可拆成两个组件的原因。
 在途（谁领走、租约）属于 `TaskBroker` 的投递状态，不在此重复管理。
 
 ```java
