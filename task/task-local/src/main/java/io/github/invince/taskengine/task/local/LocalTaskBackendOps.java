@@ -335,6 +335,15 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
                     r.expiresAt = u.settledAt().plus(retention);
                 }
             }
+            // Atomic settle re-check inside apply: closes the seal-vs-last-completion
+            // race where both sides decided from stale snapshots (see docs/13).
+            if (r.state == ForkState.SEALED && r.pending == 0) {
+                r.state = ForkState.DONE;
+                r.settledAt = Instant.now();
+                Duration retention = r.spec != null && r.spec.retention() != null
+                        ? r.spec.retention() : Duration.ofHours(24);
+                r.expiresAt = r.settledAt.plus(retention);
+            }
             if (u.pendingDelta() != 0 || u.submittedDelta() != 0) {
                 // sequence allocation is carried by the submitted task's SetTask sequence
             }

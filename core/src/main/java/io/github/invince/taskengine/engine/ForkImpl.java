@@ -1,7 +1,4 @@
 package io.github.invince.taskengine.engine;
-import io.github.invince.taskengine.api.TaskCancelledException;
-import io.github.invince.taskengine.model.ResultMode;
-
 import io.github.invince.taskengine.spi.EncodedResult;
 import io.github.invince.taskengine.api.Fork;
 import io.github.invince.taskengine.model.ForkId;
@@ -13,7 +10,6 @@ import io.github.invince.taskengine.api.ForkStatus;
 import io.github.invince.taskengine.api.JoinOptions;
 import io.github.invince.taskengine.api.JoinResult;
 import io.github.invince.taskengine.model.JoinState;
-import io.github.invince.taskengine.model.SnapshotProjection;
 import io.github.invince.taskengine.model.TaskError;
 import io.github.invince.taskengine.api.TaskFailure;
 import io.github.invince.taskengine.api.TaskHandle;
@@ -25,10 +21,8 @@ import io.github.invince.taskengine.api.TaskResult;
 import io.github.invince.taskengine.model.TaskState;
 import io.github.invince.taskengine.api.TaskType;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
