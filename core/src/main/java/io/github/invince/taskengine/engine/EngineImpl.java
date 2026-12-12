@@ -85,8 +85,8 @@ public final class EngineImpl implements TaskEngine {
         try { backend.broker().renew(d); } catch (RuntimeException e) { log.debug("renew failed", e); }
     }
 
-    void runWorkerLoop(String consumerId, WorkerKind kind, WorkerSupervisor sup) {
-        new WorkerLoop(this, consumerId, kind, sup).run();
+    void runWorker(String consumerId, WorkerKind kind, WorkerSupervisor sup) {
+        new Worker(this, consumerId, kind, sup).run();
     }
 
     void onTaskSubmitted() { supervisor.evaluateDemand(); }

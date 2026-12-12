@@ -91,7 +91,7 @@ final class WorkerSupervisor {
         WorkerSpec spec = new WorkerSpec(engine.config().queue(), kind, 1, consumerId,
                 Map.of("iw2-queue", engine.config().queue()), Map.of("consumerId", consumerId));
         try {
-            WorkerHandle handle = workerOps.spawn(spec, () -> engine.runWorkerLoop(consumerId, kind, this));
+            WorkerHandle handle = workerOps.spawn(spec, () -> engine.runWorker(consumerId, kind, this));
             // Slot is a record-ish holder; replace handle via new Slot if absent
             slots.put(consumerId, new Slot(consumerId, kind, handle));
             return true;

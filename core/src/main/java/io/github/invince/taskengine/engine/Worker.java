@@ -28,14 +28,14 @@ import java.util.concurrent.ThreadLocalRandom;
  * they differ only in shouldContinue() (see docs/01 §5.1, FAQ Q99/Q101).
  */
 @Slf4j
-final class WorkerLoop {
+final class Worker {
 
     private final EngineImpl engine;
     private final String consumerId;
     private final WorkerKind kind;
     private final WorkerSupervisor supervisor;
 
-    WorkerLoop(EngineImpl engine, String consumerId, WorkerKind kind, WorkerSupervisor supervisor) {
+    Worker(EngineImpl engine, String consumerId, WorkerKind kind, WorkerSupervisor supervisor) {
         this.engine = engine;
         this.consumerId = consumerId;
         this.kind = kind;
