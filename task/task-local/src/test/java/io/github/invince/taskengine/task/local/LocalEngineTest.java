@@ -36,10 +36,7 @@ class LocalEngineTest {
                 .claimTimeout(Duration.ofMillis(100))
                 .joinPollInterval(Duration.ofMillis(10))
                 .build();
-        var backend = new StandardEngineBackendFactory().of(
-                new LocalTaskBackendOps("test-q", config.visibilityTimeout()),
-                new LocalWorkerBackendOps());
-        return TaskEngines.of(backend, config, registry, new LocalCodec());
+        return LocalTaskEngines.local(config, registry);
     }
 
     @BeforeEach void setUp() {}

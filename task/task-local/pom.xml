@@ -16,12 +16,7 @@
 
     <dependencies>
     <dependency><groupId>io.github.invince</groupId><artifactId>task-engine-core</artifactId><version>${project.version}</version></dependency>
-        <dependency>
-            <groupId>io.github.invince</groupId>
-            <artifactId>task-engine-worker-local</artifactId>
-            <version>${project.version}</version>
-            <scope>test</scope>
-        </dependency>
+    <dependency><groupId>io.github.invince</groupId><artifactId>task-engine-worker-local</artifactId><version>${project.version}</version></dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

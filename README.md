@@ -97,7 +97,7 @@ core                              --->  JDK (+ slf4j)
 
 ## 5. API 速览
 
-本地：
+### 精简版（默认本地套件，一行装配）
 
 ```java
 TaskType<LoadReq, Loaded> LOAD = TaskType.of(
@@ -105,35 +105,33 @@ TaskType<LoadReq, Loaded> LOAD = TaskType.of(
         (req, ctx) -> loader.load(req));
 
 EngineConfig config = EngineConfig.builder()
-        .queue("orders")
-        .role(Role.FULL)
-        .concurrency(8)
-        .build();
+        .queue("orders").role(Role.FULL).concurrency(8).build();
 
-var backend = new StandardEngineBackendFactory().of(
-        new LocalTaskBackendOps(config.queue(), config.visibilityTimeout()),
-        new LocalWorkerBackendOps());
-try (TaskEngine engine = TaskEngines.of(backend, config, HandlerRegistry.of(LOAD), new LocalCodec())) {
+try (TaskEngine engine = LocalTaskEngines.local(config, HandlerRegistry.of(LOAD))) {
     Fork<Loaded> fork = engine.fork(ForkOptions.defaults("batch-42"));
-    for (LoadReq req : requests) {
-        fork.submit(LOAD, req);
-    }
+    for (LoadReq req : requests) fork.submit(LOAD, req);
     fork.seal();
-
-    JoinResult<Loaded> joined = fork.join(Duration.ofSeconds(30));
-    List<Loaded> loaded = joined.requireAllSucceeded().results();
+    List<Loaded> loaded = fork.join(Duration.ofSeconds(30)).requireAllSucceeded().results();
 }
 ```
 
-分布式（同一个 API，只换后端和角色）：
+`LocalTaskEngines.local` 内部拼 `LocalTaskBackendOps + LocalWorkerBackendOps + LocalCodec`，
+什么都不用管直接跑。
+
+### 完整版（显式拼后端：Redis 任务后端 + 指定 worker 后端）
 
 ```java
+// 后端拼装是显式的：换后端只换这一段，engine 与业务代码完全一致
+var backend = new StandardEngineBackendFactory().of(
+        new RedisTaskBackendOps(redisClient, codec),   // 分布式任务后端(哨兵连接)
+        workerOps);                                    // Local/K8s/NoOp 由装配处决定
+
 // worker 节点
-TaskEngine worker = TaskEngines.of(redisBackend(config), config, registry, codec);
+TaskEngine worker = TaskEngines.of(backend, config, HandlerRegistry.of(LOAD), codec);
 worker.start();
 
-// producer 节点（不消费）
-TaskEngine producer = TaskEngines.of(redisBackend(producerConfig), producerConfig, registry, codec);
+// producer 节点（不消费）：同一套 submit/seal/join，只换 config.role
+TaskEngine producer = TaskEngines.of(backend, producerConfig, HandlerRegistry.of(LOAD), codec);
 Fork<Loaded> fork = producer.fork(ForkOptions.defaults("batch-42"));
 // ... submit / seal / join 完全一样
 ```
