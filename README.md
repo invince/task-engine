@@ -110,7 +110,7 @@ EngineConfig config = EngineConfig.builder()
         .concurrency(8)
         .build();
 
-try (TaskEngine engine = TaskEngines.local(config, registry.register(LOAD))) {
+try (TaskEngine engine = LocalTaskEngines.local(config, HandlerRegistry.of(LOAD))) {
     Fork<Loaded> fork = engine.fork(ForkOptions.defaults("batch-42"));
     for (LoadReq req : requests) {
         fork.submit(LOAD, req);
@@ -126,11 +126,11 @@ try (TaskEngine engine = TaskEngines.local(config, registry.register(LOAD))) {
 
 ```java
 // worker 节点
-TaskEngine worker = TaskEngines.redis(redisBackend, config, registry);
+TaskEngine worker = RedisTaskEngines.redis(redisBackend, config, registry);
 worker.start();
 
 // producer 节点（不消费）
-TaskEngine producer = TaskEngines.redis(redisBackend, producerConfig, registry);
+TaskEngine producer = RedisTaskEngines.redis(redisBackend, producerConfig, registry);
 Fork<Loaded> fork = producer.fork(ForkOptions.defaults("batch-42"));
 // ... submit / seal / join 完全一样
 ```

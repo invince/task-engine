@@ -3,7 +3,7 @@ package io.github.invince.taskengine.spring;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.TaskEngine;
-import io.github.invince.taskengine.TaskEngines;
+import io.github.invince.taskengine.engine.EngineAssembly;
 import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.task.local.LocalCodec;
@@ -27,6 +27,6 @@ public final class LocalTaskEngines {
         var taskOps = new LocalTaskBackendOps(config.queue(), config.visibilityTimeout());
         var workerOps = new LocalWorkerBackendOps();
         var backend = new StandardEngineBackendFactory().of(taskOps, workerOps);
-        return TaskEngines.of(backend, config, registry, new LocalCodec(), engineHooks);
+        return EngineAssembly.of(backend, config, registry, new LocalCodec(), engineHooks);
     }
 }

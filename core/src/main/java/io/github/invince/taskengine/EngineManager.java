@@ -30,11 +30,14 @@ public final class EngineManager implements AutoCloseable {
 
     public static Builder builder() { return new Builder(); }
 
+    private volatile boolean startedAll;
+
     public EngineManager register(String name, TaskEngine engine) {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(engine, "engine");
         TaskEngine prev = engines.putIfAbsent(name, engine);
         if (prev != null) throw new IllegalArgumentException("duplicate engine name: " + name);
+        if (startedAll) engine.start();
         return this;
     }
 
@@ -46,7 +49,7 @@ public final class EngineManager implements AutoCloseable {
 
     public Map<String, TaskEngine> engines() { return Map.copyOf(engines); }
 
-    public void startAll() { engines.values().forEach(TaskEngine::start); }
+    public void startAll() { startedAll = true; engines.values().forEach(TaskEngine::start); }
 
     public void pauseAll() { engines.values().forEach(TaskEngine::pause); }
 

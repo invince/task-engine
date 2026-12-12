@@ -1033,7 +1033,7 @@ Job 引导等进程级场景。supervisor 周期用 `WorkerBackendOps.list()` �
 全部 engine 的 quiescence 聚合（`exitWhenQuiesced` 配置开时统一 close 并递交退出）、全生态状态聚合（各 engine 的
 broker/ledger/worker 数汇总成一个状态视图供监控端点与指标用）、共享资源持有（同一 Redis/K8s 客户端连接池由它注入各 engine，
 关闭时最后释放）。producer 与 worker 同一份代码、靠配置装配差异：app 只构造 manager 并注册 engine（或 manager 按配置构建），不被强制任何 main 写法。
-**Spring 装配（v2.0 官方路径）**：`EngineManager` 由 starter 以 `@Service` 形式成为容器单例（实现在 starter 模块、core 无框架注解）；普通用户**不需要编写 engine 本身**，只写 handler bean 与 `TaskType` bean 并在配置里声明 engine（queue/role/并发/后端）——starter 的自动配置按配置经 manager 构建各 `TaskEngine` bean、注入共享客户端，handler 类型集合按配置归属分发到对应 engine 的注册表。需要 exotic 装配的用户也可直接声明自己的 `@Bean TaskEngine`（经 `TaskEngines` 工厂手工构建、绑定后端），manager 检测到现成 bean 时收编而非重建。拿 engine 的方式两条：注入 manager 调 `manager.engine(name)`，或按限定符直接注入对应 `TaskEngine` bean。
+**Spring 装配（v2.0 官方路径）**：`EngineManager` 由 starter 自动配置以 `@Bean` 形式成为容器单例（装配类在 starter 模块、core 无框架注解，领域类本身不带 Spring 注解）；普通用户**不需要编写 engine 本身**，只写 handler bean 与 `TaskType` bean 并在配置里声明 engine（queue/role/并发/后端）——starter 的自动配置按配置经 manager 构建各 `TaskEngine` bean、注入共享客户端，handler 类型集合按配置归属分发到对应 engine 的注册表。需要 exotic 装配的用户也可直接声明自己的 `@Bean TaskEngine`（经后端工厂如 `LocalTaskEngines` 手工构建、绑定后端），manager 检测到现成 bean 时收编而非重建。拿 engine 的方式两条：注入 manager 调 `manager.engine(name)`，或按限定符直接注入对应 `TaskEngine` bean。
 
 ### 5.4 启动校验
 
