@@ -1,7 +1,7 @@
 package io.github.invince.taskengine.api;
-import io.github.invince.taskengine.model.RetryPolicy;
 
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
+import io.github.invince.taskengine.model.RetryPolicy;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -9,25 +9,23 @@ import java.util.Objects;
 /**
  * A registered task type: identity (typeId) + payload/result types + handler code
  * + default retry policy. The payload is pure data; the handler never travels.
+ * Prefer the {@link #of} factory; the canonical constructor is public by record necessity.
  */
-public final class TaskType<I, O> {
-    private final String id;
-    private final Class<I> inputType;
-    private final Class<O> resultType;
-    private final TaskHandler<I, O> handler;
-    private final RetryPolicy retryPolicy;
-    private final Duration defaultTimeout;
-    private final List<TaskLifecycle> lifecycle;
+public record TaskType<I, O>(
+        String id,
+        Class<I> inputType,
+        Class<O> resultType,
+        TaskHandler<I, O> handler,
+        RetryPolicy retryPolicy,
+        Duration defaultTimeout,
+        List<TaskLifecycle> lifecycle) {
 
-    private TaskType(String id, Class<I> inputType, Class<O> resultType, TaskHandler<I, O> handler,
-                     RetryPolicy retryPolicy, Duration defaultTimeout, List<TaskLifecycle> lifecycle) {
-        this.id = Objects.requireNonNull(id, "id");
-        this.inputType = Objects.requireNonNull(inputType, "inputType");
-        this.resultType = Objects.requireNonNull(resultType, "resultType");
-        this.handler = Objects.requireNonNull(handler, "handler");
-        this.retryPolicy = retryPolicy;
-        this.defaultTimeout = defaultTimeout;
-        this.lifecycle = lifecycle == null ? List.of() : List.copyOf(lifecycle);
+    public TaskType {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(inputType, "inputType");
+        Objects.requireNonNull(resultType, "resultType");
+        Objects.requireNonNull(handler, "handler");
+        lifecycle = lifecycle == null ? List.of() : List.copyOf(lifecycle);
     }
 
     public static <I, O> TaskType<I, O> of(String id, Class<I> inputType, Class<O> resultType,
@@ -49,14 +47,4 @@ public final class TaskType<I, O> {
         return new TaskType<>(id, inputType, resultType, handler, retryPolicy, defaultTimeout,
                 List.of(hooks));
     }
-
-    public String id() { return id; }
-    public Class<I> inputType() { return inputType; }
-    public Class<O> resultType() { return resultType; }
-    public TaskHandler<I, O> handler() { return handler; }
-    /** Null means "fall back to the engine default". */
-    public RetryPolicy retryPolicy() { return retryPolicy; }
-    /** Null means no type-level default timeout. */
-    public Duration defaultTimeout() { return defaultTimeout; }
-    public List<TaskLifecycle> lifecycle() { return lifecycle; }
 }
