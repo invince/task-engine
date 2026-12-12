@@ -1,6 +1,8 @@
 # Task Engine - 设计草案
 
-> 状态：仅设计（design-only）。本目录暂不包含可编译代码。
+[English](README.en.md)
+
+> 状态：设计已冻结，M1 代码（core + local 后端）已落地。
 >
 > 目标：以 **fork / join** 为核心理念，设计一个
 > **本地实现** 和一个 **分布式实现**，两者共享同一套 API、语义和契约测试。
