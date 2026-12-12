@@ -702,6 +702,33 @@ backend 只提供 `snapshot/apply/results` 落盘（Redis hash/list、JDBC 表�
 fork 级与 task 级同属一本账、同一 `apply` 原子更新，这是不可拆成两个组件的原因。
 在途（谁领走、租约）属于 `TaskBroker` 的投递状态，不在此重复管理。
 
+具体实现调用链（任一转换皆同构，图中以提交+完成为例）：
+
+```mermaid
+sequenceDiagram
+    participant C as Fork / Worker 调用方
+    participant L as StandardForkLedger
+    participant P as LedgerPolicy
+    participant O as TaskBackendOps
+    participant S as Ledger 存储
+    C->>L: onSubmit / onSucceed / onRetry / onFail
+    L->>O: snapshot(fork, 投影)
+    O->>S: 读 fork 头 + 本步 task 记录
+    S-->>O: 记录
+    O-->>L: ForkSnapshot
+    L->>P: 输入快照 + 事件
+    P-->>L: TransitionPlan 或 SKIP/STALE 判定
+    alt 有 plan
+        L->>O: apply(plan)
+        O->>S: 一次原子执行全部 mutation
+        S-->>O: ApplyResult(version)
+        O-->>L: 同上
+    end
+    L-->>C: TaskRef / Completion / StartDecision
+```
+
+工作单位统一称 **Worker**（不称 loop：oneshot 的 Worker 只有一轮执行、没有常驻循环的语义），其内部执行骨架是 do-while（§5.1）。
+
 ```java
 public interface ForkLedger {
     void createOrGet(ForkId id, ForkSpec spec);
@@ -801,7 +828,7 @@ public interface Codec {
 - `WorkerSupervisor` 只做策略：按需求算期望数、调 `spawn/stop`、周期用 `list()` 对账 desired vs actual；执行细节（线程/Pod）全在 worker 后端。
 - 安全：spawn 型实现只允许受信节点启用，最小 RBAC；禁止由任务消息隐式触发建 Job。
 - **`K8sWorkerBackendOps` 落点**（fabric8，配置含 namespace 与模板）：`spawn(PERMANENT)` = 对既有 Deployment 做 replica 增量（patch scale）；`spawn(ONESHOT)` = 按模板建 Job（镜像/启动命令/env 含 queue+kind），Job 名由 `idempotencyKey` 确定性生成（清洗+哈希后缀 ≤63 字符），已存在（`AlreadyExists`）直接返回既有 handle——spawn 重试幂等。`stop` = 缩 replica / 删 Job（优雅终止靠 pod 生命周期先 drain，任务租约兜底）。`list/stats` = 按 label（`iw2-queue`/`iw2-kind`）列 Pod 并把 phase 映为 `STARTING/RUNNING`，常驻形态另读 Deployment status。K8s API 不可用时 spawn 抛后端异常，由 supervisor 退避后 reconcile 重试，不静默假装成功。
-- **只在控制节点装**：装 `K8sWorkerBackendOps` 的是发号施令的节点（master/scaler engine）；worker Pod 与控制节点用**同一套 K8s 装配**（`K8sWorkerBackendOps`），只是 `role=WORKER` 时不再向集群 provision 新 worker；`LocalWorkerBackendOps` 只出现在纯本地模式（worker 与 engine 同 JVM、出生地是线程）。Pod 内的 worker loop 跑完即主程序退出、线程连带终结，没有独立的“关线程”动作。oneshot Pod 启动程序以 `WORKER + LAZY + ONESHOT + JOB_BOOTSTRAP` 起 engine，claim 到空/超时即 drain 退出，Job 的 `backoffLimit=0`（Pod 重启不等于 task 重试，重试归 ledger）、`ttlSecondsAfterFinished` 自动清理。
+- **只在控制节点装**：装 `K8sWorkerBackendOps` 的是发号施令的节点（master/scaler engine）；worker Pod 与控制节点用**同一套 K8s 装配**（`K8sWorkerBackendOps`），只是 `role=WORKER` 时不再向集群 provision 新 worker；`LocalWorkerBackendOps` 只出现在纯本地模式（worker 与 engine 同 JVM、出生地是线程）。Pod 内的 Worker 跑完即主程序退出、线程连带终结，没有独立的“关线程”动作。oneshot Pod 启动程序以 `WORKER + LAZY + ONESHOT + JOB_BOOTSTRAP` 起 engine，claim 到空/超时即 drain 退出，Job 的 `backoffLimit=0`（Pod 重启不等于 task 重试，重试归 ledger）、`ttlSecondsAfterFinished` 自动清理。
 - **回收与创建对称，都归 `WorkerBackendOps`**：`spawn` 新建 worker，`stop(handle)` 回收 worker（`GRACEFUL`=drain 后退出，`ABORT`=立即停、靠租约回收在途任务）。回收有两条路：① **supervisor 协调**：控制节点 decides 缩容时由后端执行 stop（本地关线程 / K8s 缩 replica 或删 Job）；② **worker 自毁**：oneshot worker 干完活自己 exit app（Pod 随之结束、Job 标记完成），无需任何 stop 调用，后端在 `list()` 对账时看到它自然消失。Pod 内部用什么线程模型是 worker 程序自己的事，不进该接口。
 - **数量对账归后端**：`list()/stats()` 的实现来源由后端决定——K8s 数 Pod、本地数线程登记表、也可把计数账落共享存储（Redis）做跨副本原子预留；接口上都是 `WorkerBackendOps` 的 `list/stats`，supervisor 只调它核对，不直连 K8s/Redis 计数。
 - **spawn 幂等与计数（定案）**：幂等键由 `hash(queue|kind|目标总数|期望代次)` 派生——同一次扩容意图的重试键不变（去重）、期望变化一代次+1换新键；`STARTING` 状态的 worker 计入实际数（防启动间隙重复超拉），但超过启动宽限（默认 2 分钟，可配）仍未就绪的按失败剔除出实际、告警并重新补拉（K8s 侧一并清掉卡死 Pod）。
@@ -822,7 +849,7 @@ submit ──(apply 入队, ready 0→1)──► 本 engine supervisor 收到�
         本地: 开线程        K8s: 建 Job / replica++
                                    │
         ┌──────────────────────────▼──────────────────────────┐
-        │ Worker loop(统一 do-while, kind 只改 shouldContinue) │
+        │ Worker(统一 do-while, kind 只改 shouldContinue) │
         │ claim → onStart → handler → 落盘 → complete/discard │
         │ finally: WorkerLifecycle.onExit(handle, reason)     │
         └──────────────────────────┬──────────────────────────┘
@@ -837,7 +864,7 @@ submit ──(apply 入队, ready 0→1)──► 本 engine supervisor 收到�
 
 | 组件 | 管什么 | 不管什么 |
 |---|---|---|
-| `Worker`（loop） | claim→执行→落盘→清投递；`finally` 报自己退出 | 不关 engine、不决定补位 |
+| `Worker` | claim→执行→落盘→清投递；`finally` 报自己退出 | 不关 engine、不决定补位 |
 | WorkerLifecycle | 槽位生死事件（started/exit+reason） | 不承载任务代码 |
 | `WorkerSupervisor`（per-engine） | 需求评估、spawn/stop 决策、计数对账与补位、quiescence 宣布 | 不跨 engine、不直连 K8s/Redis 计数（经后端 list） |
 | `WorkerBackendOps` | worker 的出生与回收执行（线程/Pod）、`list/stats` 实际数 | 不决策期望数 |
@@ -929,13 +956,13 @@ try {
 4. 如果执行完成但 ledger 写失败：不 ack，消息重投，重试幂等。
 5. `submit` 不单独调用 broker：`ledger.onSubmit` 的 plan 已包含入队。
 
-loop 的种类由创建它的请求决定、只体现在 `shouldContinue()`（见 §5.2）：
+Worker 的种类由创建它的请求决定、只体现在 `shouldContinue()`（见 §5.2）：
 
 - `PERMANENT`：`shouldContinue = !(retiring || stopping)`——无限循环直到退役/停止，空闲时阻塞在 claim 上；
 - `ONESHOT`：`shouldContinue = false`——do-while 只跑一轮：拿到投递就处理它（成功/重试/失败落盘后退出），
-  拿不到（`claimTimeout` 内需求被别的槽位吃掉）也退出。是否再拉新槽位是 supervisor 按需求的决策，与本 loop 无关。
-进程级的一次性 worker（如 K8s Job）额外在 oneshot 退出后关闭 engine 并退出进程——这条自毁路径的归属在 worker 一侧：槽位 loop 结束即线程终结（core 的 Worker 本身），本进程 supervisor 在无需求时不再 spawn（LAZY 收敛），最终由 app 入口/starter 的 runner 等到 quiescence 后 `close()` 退出进程；不经任何 `WorkerBackendOps.stop`，那只是控制侧的叫停手段。
-通知链：spawn 时 supervisor 给每个槽位登记退出回调，loop 线程 `finally` 中回调内部的 **WorkerLifecycle** 回调 `onWorkerExit(handle, reason)` 原子递减活跃计数——这是 worker 层（槽位一生一次）的生命周期事件，与 per-delivery 的 `TaskLifecycle.afterExecute`（每任务一次）分属两层、不混用；`reason` 至少区分 `NORMAL`（干完/抽空）/ `RETIRED`（退役 drain 完）/ `CRASHED`（异常死掉），supervisor 据此决定补位还是收敛；对外的投影是 `EngineEvent.WORKER_STARTED/WORKER_STOPPED`。正常槽位退出（未退役）只递减并按需求补位/待机，不触发任何收尾；仅当 engine 已进入 `retire()`/停止流程且活跃槽位归零、无在途投递时，supervisor 才完成 quiescence 闩锁（`awaitQuiescence` 返回），等在上面的 app 入口线程被唤醒并负责 `close()`——loop 线程自己不关 engine。进程入口的约定写法：`main` 不直接绑单个 engine，而是绑一个 **EngineManager**——它内部按注册表绑住各 engine 的 supervisor 聚合闩锁；全部 engine quiesced 后由 manager 统一 `close()` 并（配置开启时）递交进程退出，main 只需等待 manager。不是 supervisor 直接把进程关掉，也不是某个 worker loop 触发的。跨进程场景（控制侧）无此回调，靠 `list()` 对账观察 Pod 消失。
+  拿不到（`claimTimeout` 内需求被别的槽位吃掉）也退出。是否再拉新槽位是 supervisor 按需求的决策，与本 Worker 无关。
+进程级的一次性 worker（如 K8s Job）额外在 oneshot 退出后关闭 engine 并退出进程——这条自毁路径的归属在 worker 一侧：Worker 运行结束即线程终结（core 的 Worker 本身），本进程 supervisor 在无需求时不再 spawn（LAZY 收敛），最终由 app 入口/starter 的 runner 等到 quiescence 后 `close()` 退出进程；不经任何 `WorkerBackendOps.stop`，那只是控制侧的叫停手段。
+通知链：spawn 时 supervisor 给每个槽位登记退出回调，Worker 线程 `finally` 中回调内部的 **WorkerLifecycle** 回调 `onWorkerExit(handle, reason)` 原子递减活跃计数——这是 worker 层（槽位一生一次）的生命周期事件，与 per-delivery 的 `TaskLifecycle.afterExecute`（每任务一次）分属两层、不混用；`reason` 至少区分 `NORMAL`（干完/抽空）/ `RETIRED`（退役 drain 完）/ `CRASHED`（异常死掉），supervisor 据此决定补位还是收敛；对外的投影是 `EngineEvent.WORKER_STARTED/WORKER_STOPPED`。正常槽位退出（未退役）只递减并按需求补位/待机，不触发任何收尾；仅当 engine 已进入 `retire()`/停止流程且活跃槽位归零、无在途投递时，supervisor 才完成 quiescence 闩锁（`awaitQuiescence` 返回），等在上面的 app 入口线程被唤醒并负责 `close()`——loop 线程自己不关 engine。进程入口的约定写法：`main` 不直接绑单个 engine，而是绑一个 **EngineManager**——它内部按注册表绑住各 engine 的 supervisor 聚合闩锁；全部 engine quiesced 后由 manager 统一 `close()` 并（配置开启时）递交进程退出，main 只需等待 manager。不是 supervisor 直接把进程关掉，也不是某个 Worker 触发的。跨进程场景（控制侧）无此回调，靠 `list()` 对账观察 Pod 消失。
 
 ### 5.2 并发与 WorkerSupervisor
 
@@ -958,9 +985,9 @@ public enum SpawnReason { ENGINE_START, DEMAND_SIGNAL, JOB_BOOTSTRAP }
 
 | 设置 | 含义 | 默认 |
 |---|---|---|
-| `defaultWorkerKind` | 自动创建（eager 初拉 / lazy 需求）时用的 loop 种类 | `PERMANENT` |
+| `defaultWorkerKind` | 自动创建（eager 初拉 / lazy 需求）时用的 Worker 种类 | `PERMANENT` |
 | `spawnMode` | `EAGER`：`start()` 时按 `defaultWorkerKind` 拉满；`LAZY`：有需求信号时才创建 | `EAGER` |
-| `maxSlots` | 本 engine 同时存活的 loop 数上限（permanent 空闲槽 + oneshot 在飞槽合计）；`-1` 表示 unlimited | 必填（builder 的 `concurrency(n)` 是其别名） |
+| `maxSlots` | 本 engine 同时存活的 Worker 数上限（permanent 空闲槽 + oneshot 在飞槽合计）；`-1` 表示 unlimited | 必填（builder 的 `concurrency(n)` 是其别名） |
 
 `Role`：
 
@@ -972,7 +999,7 @@ public enum SpawnReason { ENGINE_START, DEMAND_SIGNAL, JOB_BOOTSTRAP }
 
 需求信号从哪里来：supervisor 坐在**控制侧 engine（主 producer/master）上**，与本地模式同理——本 engine 的 `submit` 入队后**同步触发**其 supervisor（同进程方法调用），这条主信号与后端无关（Redis/JDBC 都先走它）。多副本主 producer 时**各 replica 各有自己的 supervisor、各拉自己提交的量，不做广播**：操作前先经 `WorkerBackendOps.list()/stats()` 核对全局实际数（K8s 数 Pod、Redis 亦可把计数账记在后端、本地数线程表），缺口才 spawn——核对本身就是防重复超拉的闸。周期性读 ready 数轮询只作兜底对账（存量 backlog 由在岗 worker 自然 claim、容量不足时由对账补拉，supervisor 重启后靠它收敛），周期可放大。
 注意需求按 **broker 里可领取的任务（ready）** 计、不是按 fork 计：a. 建 fork 本身不产生需求（ready 仍为 0，ledger 记录要到首次 submit 的 `CreateFork` 才落盘）；b. 第一次 submit 入队使 ready>0 的那一刻才是需求产生点。
-**层级：per-engine 的控制侧组件**——每个 `TaskEngine` 有自己的 supervisor（管本 queue 的期望与对账），进程内多 engine 互不共享（无全局单例）；fork 只是被提交的批次，不另起 supervisor。worker-only 节点不运行集群级 supervisor，只按 bootstrap/EAGER 把本进程 loop 起来（本地槽位补位是引擎内部行为）。
+**层级：per-engine 的控制侧组件**——每个 `TaskEngine` 有自己的 supervisor（管本 queue 的期望与对账），进程内多 engine 互不共享（无全局单例）；fork 只是被提交的批次，不另起 supervisor。worker-only 节点不运行集群级 supervisor，只按 bootstrap/EAGER 把本进程 Worker 跑起来（本地槽位补位是引擎内部行为）。
 观察者本身不占槽位。supervisor 的职责除拉起外还有三件：**回收**（期望下降/`retire()`/关闭时 stop 并等消失）、**周期对账**（`list()` 核对实际并补位崩溃 worker；队列存量高于当前容量时按需求补拉——这只是正常的需求驱动，fork 句柄的 join 恢复仍归 attach 扩展）。**守上限**（`maxSlots` 与组合校验，spawn 前先核对）。
 槽位退出后的决策：`onWorkerExit` 先递减活跃计数，再按当前状态分流——退役/停止中只检查 quiescence 条件（§5.1）；运行中则重新评估需求（读 ready 存量），有缺口就 spawn 补位、没有就待机（LAZY 归零）。跨进程时同一决策由控制侧周期对账触发，逻辑一致、通知源不同：K8s oneshot Pod 退出无回调，控制侧 `list()` 看到 Pod 消失/Job 完成即等价于一次退出事件。
 显式请求（`engine.requestWorker(kind)`）用于
@@ -998,7 +1025,7 @@ flowchart TD
         P3 --> P5["list() 确认消失 → 对账完成"]
     end
     subgraph RecycleO["回收 ONESHOT —— 自毁式(主 producer 不回收)"]
-        O1["loop 跑完一条/抽空 → 线程终结"]
+        O1["Worker 跑完一条/抽空 → 线程终结"]
         O1 --> O2["app 等 quiescence → close → 进程退出"]
         O2 --> O3["K8s: Pod Completed / Job 完成"]
         O3 --> O4["控制侧 list() 发现消失 = 回收完成<br/>有缺口再建新 Job"]
@@ -1078,7 +1105,7 @@ public record EngineConfig(
         Role role,
         WorkerKind defaultWorkerKind, // 自动创建时用的种类；显式请求可覆盖
         SpawnMode spawnMode,              // EAGER | LAZY，supervisor 策略
-        int maxSlots,                     // 同时存活的 loop 上限；-1 = unlimited
+        int maxSlots,                     // 同时存活的 Worker 上限；-1 = unlimited
         Duration claimTimeout,
         Duration visibilityTimeout,
         Duration shutdownGrace,
