@@ -16,7 +16,7 @@ import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.TaskOptions;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
-import io.github.invince.taskengine.engine.EngineAssembly;
+import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.worker.local.LocalWorkerBackendOps;
 import java.time.Duration;
 import java.util.List;
@@ -39,7 +39,7 @@ class LocalEngineTest {
         var backend = new StandardEngineBackendFactory().of(
                 new LocalTaskBackendOps("test-q", config.visibilityTimeout()),
                 new LocalWorkerBackendOps());
-        return EngineAssembly.of(backend, config, registry, new LocalCodec());
+        return TaskEngines.of(backend, config, registry, new LocalCodec());
     }
 
     @BeforeEach void setUp() {}

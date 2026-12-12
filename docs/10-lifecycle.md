@@ -66,12 +66,8 @@ TaskType<Order, Receipt> CHARGE = TaskType.of("charge", Order.class, Receipt.cla
         .withLifecycle(new ChargeMetrics());
 
 // 整个 engine 的公共扩展（监控、日志、审计）
-TaskEngine engine = LocalTaskEngines.local(
-        LocalBackendConfig.defaults(),
-        registry,
-        EngineOptions.builder()
-                .lifecycle(new EngineMonitor())
-                .build());
+TaskEngine engine = TaskEngines.of(backend, config, registry, codec,
+        List.of(new EngineMonitor()));
 ```
 
 组合顺序：
@@ -289,13 +285,9 @@ final class ResourceLifecycle implements TaskLifecycle {
 
 ```java
 // 应用启动时
-TaskEngine engine = LocalTaskEngines.local(
-        LocalBackendConfig.defaults(),
-        registry,
-        EngineOptions.builder()
-                .lifecycle(new MetricsLifecycle(meterRegistry))   // 通用
-                .lifecycle(new OrderAudit(auditRepository))       // 业务
-                .build());
+TaskEngine engine = TaskEngines.of(backend, config, registry, codec,
+        List.of(new MetricsLifecycle(meterRegistry),   // 通用
+                new OrderAudit(auditRepository)));     // 业务
 
 // 或只挂到某个 TaskType
 TaskType.of("charge", Order.class, Receipt.class, handler)
