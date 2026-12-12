@@ -2,6 +2,7 @@ package io.github.invince.taskengine.spring;
 
 import io.github.invince.taskengine.EngineManager;
 import io.github.invince.taskengine.api.EngineConfig;
+import io.github.invince.taskengine.task.local.LocalTaskEngines;
 import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.HandlerRegistry;
@@ -40,7 +41,7 @@ public class TaskEngineAutoConfiguration {
             EngineConfig config = toConfig(name, cfg);
             HandlerRegistry registry = registryFor(cfg, allTypes);
             switch (cfg.getBackend() == null ? "local" : cfg.getBackend()) {
-                case "local" -> builder.engine(name, LocalTaskEngines.local(config, registry));
+                case "local" -> builder.engine(name, LocalTaskEngines.local(config, registry, new io.github.invince.taskengine.worker.local.LocalWorkerBackendOps()));
                 case "redis" -> throw new IllegalStateException(
                         "redis backend is not available in this build yet (module task-engine-task-redis)");
                 default -> throw new IllegalStateException("unknown taskengine backend: " + cfg.getBackend());
