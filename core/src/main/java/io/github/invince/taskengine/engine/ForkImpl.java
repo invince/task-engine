@@ -1,0 +1,179 @@
+package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.EncodedResult;
+import io.github.invince.taskengine.Fork;
+import io.github.invince.taskengine.ForkId;
+import io.github.invince.taskengine.ForkOptions;
+import io.github.invince.taskengine.ForkSnapshot;
+import io.github.invince.taskengine.ForkSpec;
+import io.github.invince.taskengine.ForkState;
+import io.github.invince.taskengine.ForkStatus;
+import io.github.invince.taskengine.JoinOptions;
+import io.github.invince.taskengine.JoinResult;
+import io.github.invince.taskengine.JoinState;
+import io.github.invince.taskengine.SnapshotProjection;
+import io.github.invince.taskengine.TaskError;
+import io.github.invince.taskengine.TaskFailure;
+import io.github.invince.taskengine.TaskHandle;
+import io.github.invince.taskengine.TaskId;
+import io.github.invince.taskengine.TaskOptions;
+import io.github.invince.taskengine.TaskRecord;
+import io.github.invince.taskengine.TaskRef;
+import io.github.invince.taskengine.TaskResult;
+import io.github.invince.taskengine.TaskState;
+import io.github.invince.taskengine.TaskType;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+final class ForkImpl<R> implements Fork<R> {
+    private final EngineImpl engine;
+    private final ForkOptions options;
+    private final ForkId forkId;
+    private final ForkSpec spec;
+    private volatile boolean created;
+
+    ForkImpl(EngineImpl engine, ForkOptions options) {
+        this.engine = engine;
+        this.options = options;
+        this.forkId = options.forkId() != null ? options.forkId() : ForkId.random();
+        Duration retention = options.retention() != null ? options.retention() : engine.config().defaultForkRetention();
+        int maxTasks = options.maxTasks() > 0 ? options.maxTasks() : 100_000;
+        this.spec = new ForkSpec(forkId, options.name(), options.resultMode(), retention, maxTasks, options.tags());
+    }
+
+    @Override public ForkId id() { return forkId; }
+
+    private void ensureCreated() {
+        if (!created) {
+            engine.ledger().createOrGet(forkId, spec);
+            created = true;
+        }
+    }
+
+    @Override
+    public <I, O extends R> TaskRef submit(TaskType<I, O> type, I input) {
+        return submit(type, input, TaskOptions.defaults());
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <I, O extends R> TaskRef submit(TaskType<I, O> type, I input, TaskOptions opts) {
+        engine.registry().get(type.id());
+        if (!engine.isDirectPayload()) {
+            byte[] encoded = engine.codec().encode(input, type.inputType());
+            if (encoded.length > engine.config().maxPayloadBytes()) {
+                throw new IllegalArgumentException("payload exceeds maxPayloadBytes: " + encoded.length);
+            }
+        }
+        ensureCreated();
+        var envelope = engine.buildEnvelope(TaskId.random(), this, type, input, opts);
+        var outcome = engine.ledger().onSubmit(forkId, envelope);
+        engine.onTaskSubmitted();
+        return new TaskRef(outcome.taskId(), forkId, outcome.sequence(), type.id());
+    }
+
+    @Override
+    public <I, O extends R> TaskHandle<O> submitTracked(TaskType<I, O> type, I input) {
+        throw new UnsupportedOperationException("PER_TASK subscribe side is deferred to a later version");
+    }
+
+    @Override
+    public void link(Fork<?> child) {
+        throw new UnsupportedOperationException("structured link is an extension item");
+    }
+
+    @Override
+    public void seal() {
+        ensureCreated();
+        engine.ledger().seal(forkId);
+    }
+
+    @Override
+    public JoinResult<R> join(Duration timeout) {
+        return join(timeout, JoinOptions.defaults());
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public JoinResult<R> join(Duration timeout, JoinOptions opts) {
+        long started = System.nanoTime();
+        if (opts.autoSeal()) seal();
+        ensureCreated();
+        long deadline = started + timeout.toNanos();
+        while (true) {
+            ForkSnapshot snap = engine.ledger().snapshot(forkId);
+            boolean terminal = snap.state() == ForkState.DONE || snap.state() == ForkState.CANCELLED
+                    || snap.state() == ForkState.EXPIRED;
+            boolean failFast = opts.failureMode() == JoinOptions.FailureMode.FAIL_FAST && snap.failed() > 0;
+            if (terminal || failFast) {
+                JoinState state = switch (snap.state()) {
+                    case DONE -> snap.failed() > 0 || snap.cancelled() > 0
+                            ? JoinState.COMPLETED_WITH_FAILURES : JoinState.COMPLETED;
+                    case CANCELLED -> JoinState.CANCELLED;
+                    case EXPIRED -> JoinState.EXPIRED;
+                    default -> JoinState.COMPLETED_WITH_FAILURES;
+                };
+                return buildResult(snap, state, Duration.ofNanos(System.nanoTime() - started));
+            }
+            if (System.nanoTime() >= deadline) {
+                return buildResult(snap, JoinState.TIMED_OUT, Duration.ofNanos(System.nanoTime() - started));
+            }
+            sleepQuietly(engine.config().joinPollInterval());
+        }
+    }
+
+    private JoinResult<R> buildResult(ForkSnapshot snap, JoinState state, Duration elapsed) {
+        Map<TaskId, TaskRecord> tasks = snap.tasks();
+        List<EncodedResult> stored = options.resultMode() == io.github.invince.taskengine.ResultMode.NONE
+                ? List.of() : engine.ledger().results(forkId, 0, Integer.MAX_VALUE);
+        List<TaskResult<R>> results = new ArrayList<>();
+        for (EncodedResult er : stored) {
+            TaskRecord rec = tasks.get(er.taskId());
+            if (rec == null || rec.state() != TaskState.SUCCEEDED) continue;
+            results.add(new TaskResult<>(er.taskId(), er.typeId(), er.sequence(), rec.attempt(),
+                    (R) er.value(), rec.startedAt(), rec.finishedAt()));
+        }
+        results.sort(Comparator.comparingLong(TaskResult::sequence));
+        List<TaskFailure> failures = new ArrayList<>();
+        List<TaskId> cancelled = new ArrayList<>();
+        for (TaskRecord rec : tasks.values()) {
+            if (rec.state() == TaskState.FAILED || rec.state() == TaskState.DEAD_LETTERED) {
+                failures.add(new TaskFailure(rec.taskId(), rec.typeId(), rec.attempt(),
+                        rec.state(), rec.error(), rec.finishedAt()));
+            } else if (rec.state() == TaskState.CANCELLED) {
+                cancelled.add(rec.taskId());
+            }
+        }
+        return new JoinResult<>(forkId, state, results, failures, cancelled, snap.pending(), elapsed);
+    }
+
+    @Override
+    public ForkStatus status() {
+        ForkSnapshot snap = engine.ledger().snapshot(forkId);
+        return new ForkStatus(forkId, snap.state(), snap.submitted(), snap.pending(),
+                snap.succeeded(), snap.failed(), snap.cancelled(), snap.links());
+    }
+
+    @Override
+    public void cancel() {
+        ensureCreated();
+        engine.ledger().cancel(forkId, new TaskError("CANCELLED", TaskCancelledName(), "fork cancelled", false, null));
+    }
+
+    private static String TaskCancelledName() {
+        return io.github.invince.taskengine.TaskCancelledException.class.getName();
+    }
+
+    @Override
+    public void close() { seal(); }
+
+    private void sleepQuietly(Duration d) {
+        try { Thread.sleep(Math.max(1, d.toMillis())); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+}

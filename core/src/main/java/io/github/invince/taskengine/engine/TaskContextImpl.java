@@ -1,0 +1,50 @@
+package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.CancellationToken;
+import io.github.invince.taskengine.Delivery;
+import io.github.invince.taskengine.Fork;
+import io.github.invince.taskengine.ForkOptions;
+import io.github.invince.taskengine.TaskContext;
+import io.github.invince.taskengine.TaskId;
+import io.github.invince.taskengine.ForkId;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+
+final class TaskContextImpl implements TaskContext {
+    private final Delivery delivery;
+    private final int attempt;
+    private final Instant startedAt;
+    private final CancellationToken token = new CancellationToken();
+    private final Map<String, String> tags;
+    private final EngineImpl engine;
+
+    TaskContextImpl(EngineImpl engine, Delivery delivery) {
+        this.engine = engine;
+        this.delivery = delivery;
+        this.attempt = delivery.effectiveAttempt();
+        this.startedAt = Instant.now();
+        this.tags = new HashMap<>(delivery.envelope().tags());
+        token.bindOwner(Thread.currentThread());
+    }
+
+    @Override public TaskId taskId() { return delivery.envelope().taskId(); }
+    @Override public ForkId forkId() { return delivery.envelope().forkId(); }
+    @Override public String typeId() { return delivery.envelope().typeId(); }
+    @Override public int attempt() { return attempt; }
+    @Override public Instant submittedAt() { return delivery.envelope().submittedAt(); }
+    @Override public Instant startedAt() { return startedAt; }
+    @Override public Optional<Instant> deadline() { return Optional.ofNullable(delivery.envelope().deadline()); }
+    @Override public CancellationToken cancellation() { return token; }
+
+    @Override public void heartbeat() { engine.renewDelivery(delivery); }
+
+    @Override public <R> Fork<R> forkDetached(ForkOptions options) { return engine.fork(options); }
+
+    @Override public Map<String, String> tags() { return tags; }
+
+    CancellationToken token() { return token; }
+
+    void unbind() { token.clearOwner(); }
+}

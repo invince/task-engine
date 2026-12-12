@@ -1,0 +1,248 @@
+package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.BrokerStatus;
+import io.github.invince.taskengine.Codec;
+import io.github.invince.taskengine.Delivery;
+import io.github.invince.taskengine.EngineBackend;
+import io.github.invince.taskengine.EngineConfig;
+import io.github.invince.taskengine.EngineStatus;
+import io.github.invince.taskengine.Envelope;
+import io.github.invince.taskengine.Fork;
+import io.github.invince.taskengine.ForkId;
+import io.github.invince.taskengine.ForkLedger;
+import io.github.invince.taskengine.ForkOptions;
+import io.github.invince.taskengine.HandlerRegistry;
+import io.github.invince.taskengine.RetryPolicy;
+import io.github.invince.taskengine.Role;
+import io.github.invince.taskengine.TaskBroker;
+import io.github.invince.taskengine.TaskEngine;
+import io.github.invince.taskengine.TaskRef;
+import io.github.invince.taskengine.TaskType;
+import io.github.invince.taskengine.WorkerKind;
+import io.github.invince.taskengine.lifecycle.TaskLifecycle;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Default TaskEngine implementation over an assembled EngineBackend. */
+public final class EngineImpl implements TaskEngine {
+    private static final Logger LOG = LoggerFactory.getLogger(EngineImpl.class);
+
+    private final EngineBackend backend;
+    private final EngineConfig config;
+    private final HandlerRegistry registry;
+    private final Codec codec;
+    private final LifecycleChain lifecycleChain;
+    private final WorkerSupervisor supervisor;
+    private final Map<String, Delivery> inFlightDeliveries = new ConcurrentHashMap<>();
+    private final AtomicInteger inFlight = new AtomicInteger();
+    private final AtomicBoolean paused = new AtomicBoolean();
+    private final AtomicBoolean started = new AtomicBoolean();
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final String instanceId;
+    private ScheduledExecutorService renewer;
+
+    public EngineImpl(EngineBackend backend, EngineConfig config, HandlerRegistry registry, Codec codec) {
+        this(backend, config, registry, codec, List.of());
+    }
+
+    public EngineImpl(EngineBackend backend, EngineConfig config, HandlerRegistry registry, Codec codec,
+                      List<TaskLifecycle> engineHooks) {
+        this.backend = backend;
+        this.config = config;
+        this.registry = registry;
+        this.codec = codec;
+        this.lifecycleChain = new LifecycleChain(engineHooks);
+        this.instanceId = config.queue() + "@" + ForkId.random().value();
+        this.supervisor = new WorkerSupervisor(this, backend.workerOps());
+    }
+
+    // --- accessors used by the worker loop ---
+    HandlerRegistry registry() { return registry; }
+    Codec codec() { return codec; }
+    TaskBroker broker() { return backend.broker(); }
+    ForkLedger ledger() { return backend.ledger(); }
+    LifecycleChain lifecycleChain() { return lifecycleChain; }
+    String instanceId() { return instanceId; }
+    int inFlightCount() { return inFlight.get(); }
+
+    void registerInFlight(Delivery d) {
+        inFlightDeliveries.put(d.deliveryId(), d);
+        inFlight.incrementAndGet();
+    }
+
+    void unregisterInFlight(Delivery d) {
+        if (inFlightDeliveries.remove(d.deliveryId()) != null) inFlight.decrementAndGet();
+    }
+
+    void renewDelivery(Delivery d) {
+        try { backend.broker().renew(d); } catch (RuntimeException e) { LOG.debug("renew failed", e); }
+    }
+
+    void runWorkerLoop(String consumerId, WorkerKind kind, WorkerSupervisor sup) {
+        new WorkerLoop(this, consumerId, kind, sup).run();
+    }
+
+    void onTaskSubmitted() { supervisor.evaluateDemand(); }
+
+    // --- TaskEngine ---
+    @Override public String name() { return config.queue(); }
+    @Override public EngineConfig config() { return config; }
+
+    @Override
+    public <R> Fork<R> fork(ForkOptions options) {
+        return new ForkImpl<>(this, options);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <I, O> TaskRef dispatch(TaskType<I, O> type, I input) {
+        Fork<O> fork = fork(ForkOptions.defaults("dispatch:" + type.id()));
+        TaskRef ref = fork.submit(type, input);
+        fork.seal();
+        return ref;
+    }
+
+    @Override
+    public <I, O> O call(TaskType<I, O> type, I input, Duration timeout) {
+        Fork<O> fork = fork(ForkOptions.defaults("call:" + type.id()));
+        fork.submit(type, input);
+        fork.seal();
+        var joined = fork.join(timeout).requireAllSucceeded();
+        if (joined.results().size() != 1) {
+            throw new IllegalStateException("call expected exactly one result, got " + joined.results().size());
+        }
+        return joined.results().get(0).value();
+    }
+
+    @Override
+    public void start() {
+        if (started.compareAndSet(false, true)) {
+            validateFingerprint();
+            supervisor.start();
+            startRenewer();
+        }
+    }
+
+    private void validateFingerprint() {
+        String fp = registry.fingerprint(codec.contentType(), config.schemaVersion());
+        var stored = backend.taskOps().queueFingerprint();
+        if (stored.isEmpty()) {
+            if (config.fingerprintWriter()) {
+                boolean storedNow = backend.taskOps().storeQueueFingerprint(fp, false);
+                LOG.info("queue meta fingerprint initialised queue={} fp={} stored={}", config.queue(), fp, storedNow);
+            }
+            return;
+        }
+        String existing = stored.get();
+        if (existing.equals(fp)) return;
+        if (config.fingerprintWriter() && schemaOf(fp) > schemaOf(existing)) {
+            LOG.warn("queue meta fingerprint updated by writer queue={} {} -> {}", config.queue(), existing, fp);
+            backend.taskOps().storeQueueFingerprint(fp, true);
+            return;
+        }
+        throw new IllegalStateException("registry fingerprint mismatch for queue " + config.queue()
+                + ": meta=" + existing + " local=" + fp
+                + " (main producer publishes first and updates meta; see docs on rolling upgrade)");
+    }
+
+    private static int schemaOf(String fingerprint) {
+        int colon = fingerprint.indexOf(':');
+        if (!fingerprint.startsWith("v") || colon < 0) return 0;
+        try { return Integer.parseInt(fingerprint.substring(1, colon)); }
+        catch (NumberFormatException e) { return 0; }
+    }
+
+    private void startRenewer() {
+        long periodMs = Math.max(10, config.visibilityTimeout().toMillis() / 3);
+        ThreadFactory daemon = r -> {
+            Thread t = new Thread(r, "taskengine-renewer-" + config.queue());
+            t.setDaemon(true);
+            return t;
+        };
+        renewer = Executors.newSingleThreadScheduledExecutor(daemon);
+        renewer.scheduleAtFixedRate(() -> {
+            for (Delivery d : inFlightDeliveries.values()) {
+                try { backend.broker().renew(d); } catch (RuntimeException e) { LOG.debug("renew failed", e); }
+            }
+        }, periodMs, periodMs, TimeUnit.MILLISECONDS);
+    }
+
+    @Override public void pause() { paused.set(true); }
+    @Override public void resume() { paused.set(false); supervisor.evaluateDemand(); }
+    @Override public boolean isPaused() { return paused.get(); }
+
+    @Override public void retire() { supervisor.retire(); }
+
+    @Override
+    public io.github.invince.taskengine.DrainResult drain(Duration timeout) {
+        paused.set(true);
+        long deadline = System.nanoTime() + timeout.toNanos();
+        BrokerStatus status = backend.broker().status();
+        while (System.nanoTime() < deadline) {
+            status = backend.broker().status();
+            if (status.ready() == 0 && inFlight.get() == 0 && status.delayed() == 0) break;
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        return new io.github.invince.taskengine.DrainResult(
+                status.ready(), inFlight.get(), status.delayed(), 0);
+    }
+
+    @Override
+    public boolean awaitQuiescence(Duration timeout) {
+        try {
+            supervisor.quiescence().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override public void requestWorker(WorkerKind kind) { supervisor.requestWorker(kind); }
+
+    @Override
+    public EngineStatus status() {
+        return new EngineStatus(config.queue(), config.queue(), backend.broker().status(),
+                supervisor.activeCount(), paused.get(), supervisor.isRetiring());
+    }
+
+    @Override
+    public void stop() {
+        supervisor.stopAll(config.abortOnClose());
+    }
+
+    @Override
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            stop();
+            if (renewer != null) renewer.shutdownNow();
+            backend.close();
+        }
+    }
+
+    boolean isDirectPayload() { return "local-direct".equals(codec.contentType()); }
+
+    Envelope buildEnvelope(io.github.invince.taskengine.TaskId taskId, Fork<?> fork, TaskType<?, ?> type,
+                           Object payload, io.github.invince.taskengine.TaskOptions options) {
+        RetryPolicy policy = options.retryPolicy() != null ? options.retryPolicy()
+                : type.retryPolicy() != null ? type.retryPolicy() : config.defaultRetry();
+        if (policy.maxAttempts() > 10_000) {
+            throw new IllegalArgumentException("retry policy maxAttempts exceeds engine cap: " + policy.maxAttempts());
+        }
+        java.time.Instant deadline = options.deadline();
+        if (deadline == null && type.defaultTimeout() != null) {
+            deadline = java.time.Instant.now().plus(type.defaultTimeout());
+        }
+        return new Envelope(taskId, fork.id(), type.id(), 0, 1, payload, policy,
+                options.idempotencyKey(), options.priority(), deadline, options.tags(), java.time.Instant.now(), null);
+    }
+}

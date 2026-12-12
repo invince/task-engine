@@ -555,9 +555,11 @@ public enum VersionGuard { REQUIRED, SKIP }
 public sealed interface Mutation {
     record CreateFork(ForkSpec spec) implements Mutation {}
     record Enqueue(Envelope envelope) implements Mutation {}
-    record SetTask(TaskId task, TaskState state, int attempt,
-                   TaskError error, Instant visibleAt, Instant finishedAt) implements Mutation {}
-    record AppendResult(long sequence, TaskId task, byte[] payload) implements Mutation {}
+    record SetTask(TaskId task, TaskState state, int attempt, TaskError error,
+                   Instant visibleAt, Instant finishedAt, String owner,
+                   Instant startedAt, boolean cancelRequested) implements Mutation {}
+    record ScheduleDelayed(Envelope envelope, Instant dueAt) implements Mutation {}
+    record AppendResult(long sequence, TaskId task, Object result) implements Mutation {}
     record UpdateFork(ForkState state, long pendingDelta, long succeededDelta,
                       long failedDelta, long cancelledDelta, long submittedDelta,
                       long linksDelta, Instant settledAt) implements Mutation {}
