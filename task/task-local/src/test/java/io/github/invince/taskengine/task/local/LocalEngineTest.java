@@ -102,7 +102,7 @@ class LocalEngineTest {
         });
         engine = newEngine(HandlerRegistry.of(count));
         engine.start();
-        var fork = engine.fork(ForkOptions.builder("b4").forkId(ForkId.of("batch:demo-4")).build());
+        var fork = engine.fork(ForkOptions.builder().name("b4").forkId(ForkId.of("batch:demo-4")).build());
         var opts = TaskOptions.builder().idempotencyKey("order:1:count").build();
         var ref1 = fork.submit(count, "x", opts);
         var ref2 = fork.submit(count, "x", opts);
