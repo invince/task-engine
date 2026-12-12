@@ -1,4 +1,5 @@
 package io.github.invince.taskengine.engine;
+import lombok.extern.slf4j.Slf4j;
 
 import io.github.invince.taskengine.api.TaskContext;
 import io.github.invince.taskengine.api.TaskRef;
@@ -6,16 +7,14 @@ import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.lifecycle.TaskOutcome;
 import java.util.ArrayList;
 import java.util.List;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Combines engine-level and type-level hooks in the documented order and
  * isolates failures. Order: engine hooks first for forward hooks,
  * type hooks first for afterExecute (unwind).
  */
+@Slf4j
 final class LifecycleChain {
-    private static final Logger LOG = LoggerFactory.getLogger(LifecycleChain.class);
 
     private final List<TaskLifecycle> engineHooks;
 
@@ -31,7 +30,7 @@ final class LifecycleChain {
 
     void onSubmitted(TaskRef ref, List<TaskLifecycle> typeHooks) {
         for (TaskLifecycle h : combined(typeHooks)) {
-            try { h.onSubmitted(ref); } catch (Throwable t) { LOG.warn("onSubmitted hook failed", t); }
+            try { h.onSubmitted(ref); } catch (Throwable t) { log.warn("onSubmitted hook failed", t); }
         }
     }
 
@@ -43,25 +42,25 @@ final class LifecycleChain {
 
     void onSuccess(TaskContext ctx, Object result, List<TaskLifecycle> typeHooks) {
         for (TaskLifecycle h : combined(typeHooks)) {
-            try { h.onSuccess(ctx, result); } catch (Throwable t) { LOG.warn("onSuccess hook failed", t); }
+            try { h.onSuccess(ctx, result); } catch (Throwable t) { log.warn("onSuccess hook failed", t); }
         }
     }
 
     void onRetry(TaskContext ctx, Throwable error, int nextAttempt, List<TaskLifecycle> typeHooks) {
         for (TaskLifecycle h : combined(typeHooks)) {
-            try { h.onRetry(ctx, error, nextAttempt); } catch (Throwable t) { LOG.warn("onRetry hook failed", t); }
+            try { h.onRetry(ctx, error, nextAttempt); } catch (Throwable t) { log.warn("onRetry hook failed", t); }
         }
     }
 
     void onFailure(TaskContext ctx, Throwable error, List<TaskLifecycle> typeHooks) {
         for (TaskLifecycle h : combined(typeHooks)) {
-            try { h.onFailure(ctx, error); } catch (Throwable t) { LOG.warn("onFailure hook failed", t); }
+            try { h.onFailure(ctx, error); } catch (Throwable t) { log.warn("onFailure hook failed", t); }
         }
     }
 
     void onCancelled(TaskContext ctx, List<TaskLifecycle> typeHooks) {
         for (TaskLifecycle h : combined(typeHooks)) {
-            try { h.onCancelled(ctx); } catch (Throwable t) { LOG.warn("onCancelled hook failed", t); }
+            try { h.onCancelled(ctx); } catch (Throwable t) { log.warn("onCancelled hook failed", t); }
         }
     }
 
@@ -69,7 +68,7 @@ final class LifecycleChain {
         List<TaskLifecycle> unwind = new ArrayList<>(typeHooks);
         unwind.addAll(engineHooks);
         for (TaskLifecycle h : unwind) {
-            try { h.afterExecute(ctx, outcome); } catch (Throwable t) { LOG.warn("afterExecute hook failed", t); }
+            try { h.afterExecute(ctx, outcome); } catch (Throwable t) { log.warn("afterExecute hook failed", t); }
         }
     }
 }

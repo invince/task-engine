@@ -1,8 +1,5 @@
 package io.github.invince.taskengine.engine;
-import io.github.invince.taskengine.api.DrainResult;
-import io.github.invince.taskengine.api.TaskOptions;
-import io.github.invince.taskengine.model.TaskId;
-
+import lombok.extern.slf4j.Slf4j;
 import io.github.invince.taskengine.model.BrokerStatus;
 import io.github.invince.taskengine.spi.Codec;
 import io.github.invince.taskengine.model.Delivery;
@@ -16,7 +13,6 @@ import io.github.invince.taskengine.spi.ForkLedger;
 import io.github.invince.taskengine.api.ForkOptions;
 import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.model.RetryPolicy;
-import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.spi.TaskBroker;
 import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.TaskRef;
@@ -33,12 +29,10 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Default TaskEngine implementation over an assembled EngineBackend. */
+@Slf4j
 public final class EngineImpl implements TaskEngine {
-    private static final Logger LOG = LoggerFactory.getLogger(EngineImpl.class);
 
     private final EngineBackend backend;
     private final EngineConfig config;
@@ -88,7 +82,7 @@ public final class EngineImpl implements TaskEngine {
     }
 
     void renewDelivery(Delivery d) {
-        try { backend.broker().renew(d); } catch (RuntimeException e) { LOG.debug("renew failed", e); }
+        try { backend.broker().renew(d); } catch (RuntimeException e) { log.debug("renew failed", e); }
     }
 
     void runWorkerLoop(String consumerId, WorkerKind kind, WorkerSupervisor sup) {
@@ -142,14 +136,14 @@ public final class EngineImpl implements TaskEngine {
         if (stored.isEmpty()) {
             if (config.fingerprintWriter()) {
                 boolean storedNow = backend.taskOps().storeQueueFingerprint(fp, false);
-                LOG.info("queue meta fingerprint initialised queue={} fp={} stored={}", config.queue(), fp, storedNow);
+                log.info("queue meta fingerprint initialised queue={} fp={} stored={}", config.queue(), fp, storedNow);
             }
             return;
         }
         String existing = stored.get();
         if (existing.equals(fp)) return;
         if (config.fingerprintWriter() && schemaOf(fp) > schemaOf(existing)) {
-            LOG.warn("queue meta fingerprint updated by writer queue={} {} -> {}", config.queue(), existing, fp);
+            log.warn("queue meta fingerprint updated by writer queue={} {} -> {}", config.queue(), existing, fp);
             backend.taskOps().storeQueueFingerprint(fp, true);
             return;
         }
@@ -175,7 +169,7 @@ public final class EngineImpl implements TaskEngine {
         renewer = Executors.newSingleThreadScheduledExecutor(daemon);
         renewer.scheduleAtFixedRate(() -> {
             for (Delivery d : inFlightDeliveries.values()) {
-                try { backend.broker().renew(d); } catch (RuntimeException e) { LOG.debug("renew failed", e); }
+                try { backend.broker().renew(d); } catch (RuntimeException e) { log.debug("renew failed", e); }
             }
         }, periodMs, periodMs, TimeUnit.MILLISECONDS);
     }

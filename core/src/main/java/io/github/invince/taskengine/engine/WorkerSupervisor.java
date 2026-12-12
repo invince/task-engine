@@ -1,4 +1,5 @@
 package io.github.invince.taskengine.engine;
+import lombok.extern.slf4j.Slf4j;
 import io.github.invince.taskengine.model.SpawnMode;
 
 import io.github.invince.taskengine.model.BrokerStatus;
@@ -14,16 +15,14 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Per-engine control policy: demand evaluation, spawn/stop decisions, exit
  * accounting and the quiescence latch. Provisioning execution is delegated
  * to WorkerBackendOps; the supervisor never talks to K8s/Redis directly.
  */
+@Slf4j
 final class WorkerSupervisor {
-    private static final Logger LOG = LoggerFactory.getLogger(WorkerSupervisor.class);
 
     /** Slot-exit reasons (WorkerLifecycle). */
     enum ExitReason { NORMAL, RETIRED, CRASHED }
@@ -83,7 +82,7 @@ final class WorkerSupervisor {
 
     private boolean spawnOneLocked(WorkerKind kind) {
         if (!workerOps.capabilities().canSpawn(kind)) {
-            LOG.warn("worker backend cannot spawn kind={} (queue={})", kind, engine.config().queue());
+            log.warn("worker backend cannot spawn kind={} (queue={})", kind, engine.config().queue());
             return false;
         }
         String consumerId = engine.instanceId() + "#" + slotSeq.incrementAndGet();
@@ -98,7 +97,7 @@ final class WorkerSupervisor {
             return true;
         } catch (RuntimeException e) {
             slots.remove(consumerId);
-            LOG.warn("spawn failed kind={} queue={}", kind, engine.config().queue(), e);
+            log.warn("spawn failed kind={} queue={}", kind, engine.config().queue(), e);
             return false;
         }
     }
@@ -106,7 +105,7 @@ final class WorkerSupervisor {
     void onWorkerExit(String consumerId, ExitReason reason) {
         synchronized (this) {
             slots.remove(consumerId);
-            LOG.debug("worker exit consumer={} reason={} activeSlots={}", consumerId, reason, slots.size());
+            log.debug("worker exit consumer={} reason={} activeSlots={}", consumerId, reason, slots.size());
             if (retiring || stopping) {
                 checkQuiescenceLocked();
             } else {
@@ -126,7 +125,7 @@ final class WorkerSupervisor {
         for (Slot s : slots.values()) if (s.handle() != null) handles.add(s.handle());
         for (WorkerHandle h : handles) {
             try { workerOps.stop(h, abort ? StopMode.ABORT : StopMode.GRACEFUL); }
-            catch (RuntimeException e) { LOG.warn("worker stop failed handle={}", h, e); }
+            catch (RuntimeException e) { log.warn("worker stop failed handle={}", h, e); }
         }
         checkQuiescenceLocked();
     }
@@ -145,7 +144,7 @@ final class WorkerSupervisor {
 
     private BrokerStatus safeStatus() {
         try { return engine.broker().status(); }
-        catch (RuntimeException e) { LOG.debug("broker status failed", e); return null; }
+        catch (RuntimeException e) { log.debug("broker status failed", e); return null; }
     }
 
     int activeCount() { return slots.size(); }

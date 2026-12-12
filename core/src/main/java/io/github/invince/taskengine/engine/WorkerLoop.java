@@ -1,4 +1,5 @@
 package io.github.invince.taskengine.engine;
+import lombok.extern.slf4j.Slf4j;
 import io.github.invince.taskengine.model.RetryPolicy;
 
 import io.github.invince.taskengine.model.ClaimRequest;
@@ -21,15 +22,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * One worker slot's unified loop. PERMANENT and ONESHOT share this skeleton;
  * they differ only in shouldContinue() (see docs/01 §5.1, FAQ Q99/Q101).
  */
+@Slf4j
 final class WorkerLoop {
-    private static final Logger LOG = LoggerFactory.getLogger(WorkerLoop.class);
 
     private final EngineImpl engine;
     private final String consumerId;
@@ -77,7 +76,7 @@ final class WorkerLoop {
             }
         } catch (Throwable t) {
             reason = WorkerSupervisor.ExitReason.CRASHED;
-            LOG.error("worker loop crashed consumer={}", consumerId, t);
+            log.error("worker loop crashed consumer={}", consumerId, t);
         } finally {
             supervisor.onWorkerExit(consumerId, reason);
         }
