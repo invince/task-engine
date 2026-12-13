@@ -185,4 +185,61 @@ class ChainEngineTest {
         awaitTrue("failure continuation delivered",
                 () -> compensations.equals(List.of("failed:boom")));
     }
+
+    @Test
+    void expandsOneResultToManyNextTasks() throws Exception {
+        List<String> items = new CopyOnWriteArrayList<>();
+        var item = TaskType.of("fan.item", String.class, String.class,
+                (in, ctx) -> { items.add(in); return "item-done"; });
+        var orderPlain = TaskType.of("fan.order", String.class, String.class,
+                (in, ctx) -> in);
+        var order = ChainTypes.continuesToMany(orderPlain, item,
+                orderId -> List.of("item1:" + orderId, "item2:" + orderId, "item3:" + orderId));
+
+        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
+        var itemEngine = LocalTaskEngines.local(config("fan-item"), HandlerRegistry.of(item));
+        manager = EngineManager.builder()
+                .engine("fan-order", orderEngine)
+                .engine("fan-item", itemEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(item, itemEngine)
+                .link(orderPlain, item)
+                .build();
+
+        chain.dispatch(orderPlain, "A1");
+        awaitTrue("all expanded items delivered", () -> items.size() == 3);
+        assertEquals(java.util.Set.of("item1:A1", "item2:A1", "item3:A1"), new java.util.HashSet<>(items));
+    }
+
+    @Test
+    void emptyExpansionProducesNoContinuation() throws Exception {
+        List<String> items = new CopyOnWriteArrayList<>();
+        var item = TaskType.of("fan.item", String.class, String.class,
+                (in, ctx) -> { items.add(in); return "item-done"; });
+        var orderPlain = TaskType.of("fan.order", String.class, String.class,
+                (in, ctx) -> in);
+        var order = ChainTypes.continuesToMany(orderPlain, item, orderId -> List.of());
+
+        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
+        var itemEngine = LocalTaskEngines.local(config("fan-item"), HandlerRegistry.of(item));
+        manager = EngineManager.builder()
+                .engine("fan-order", orderEngine)
+                .engine("fan-item", itemEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(item, itemEngine)
+                .link(orderPlain, item)
+                .build();
+
+        chain.dispatch(orderPlain, "A1");
+        Thread.sleep(500);
+        assertTrue(items.isEmpty(), "empty expansion must not deliver anything");
+    }
 }

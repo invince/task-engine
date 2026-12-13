@@ -70,4 +70,35 @@ public final class ChainTypes {
         return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
                 type.retryPolicy(), type.defaultTimeout(), hooks);
     }
+
+    /**
+     * One-to-many continuation: mapper expands this stage's result into a
+     * list of next-stage inputs; one entry is recorded per element (empty
+     * or null list = no continuation). Each element becomes an independent
+     * task on the target engine with its own retry/dead-letter lifecycle.
+     * The 1:1 {@link #continuesTo} is the simplified special case.
+     */
+    @SuppressWarnings("unchecked")
+    public static <I, O, N> TaskType<I, O> continuesToMany(TaskType<I, O> type,
+                                                           TaskType<?, N> nextType,
+                                                           Function<? super O, ? extends Iterable<?>> mapper) {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(nextType, "nextType");
+        Objects.requireNonNull(mapper, "mapper");
+        var hook = new TaskLifecycle() {
+            @Override
+            public void onOutboxSuccess(TaskContext ctx, Object result) {
+                Iterable<?> inputs = mapper.apply((O) result);
+                if (inputs == null) return;
+                for (Object nextInput : inputs) {
+                    if (nextInput == null) continue;
+                    ctx.outbox().enqueue((TaskType<Object, N>) nextType, nextInput);
+                }
+            }
+        };
+        List<TaskLifecycle> hooks = new ArrayList<>(type.lifecycle());
+        hooks.add(hook);
+        return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
+                type.retryPolicy(), type.defaultTimeout(), hooks);
+    }
 }
