@@ -110,10 +110,10 @@ public final class ChainTypes {
      * Mapper result {@link Iterable} expands to many next tasks, anything
      * else is a single next input; null elements are skipped.
      */
-    /** Varargs form: single-edge stages need no list construction. */
-    public static <I, O> TaskType<I, O> stage(TaskType<I, O> type, NextEdge... edges) {
-        Objects.requireNonNull(edges, "edges");
-        return stage(type, List.of(edges));
+    /** Single-edge form: the common one-successor stage needs no list construction. */
+    public static <I, O> TaskType<I, O> stage(TaskType<I, O> type, NextEdge edge) {
+        Objects.requireNonNull(edge, "edge");
+        return stage(type, List.of(edge));
     }
 
     @SuppressWarnings("unchecked")
