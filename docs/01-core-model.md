@@ -440,6 +440,9 @@ and can be queried through `TaskRef`/`JoinResult`/`EngineEvent`, with `router.ex
 `router.fork(...)` is an aggregate handle: submits are routed to each child fork, and join merges the results of each child fork
 ; there is no cross-engine atomicity.
 
+
+**One engine, one type (default rule)**: the default engine serves exactly one task type, enforced at construction. Slots, priorities and claim order are queue-global, so multiple types in one engine would let one type starve another with no fairness mechanism to stop it; isolation is achieved by topology (separate engines/queues per type, composed via routing or the outbox relay target). A multi-type engine variant with per-type slot reservation is a possible later extension.
+
 ## 4. SPI layering
 
 In v2, backends are in two tiers: at the task level there is only one interface, `TaskBackendOps` (mandatory), and at the worker level there is additionally `WorkerBackendOps` (the interface is mandatory, a local default implementation is built in; see §4.7).

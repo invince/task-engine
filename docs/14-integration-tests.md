@@ -53,7 +53,7 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
 | demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
 
-Total 79 test methods, 84 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 81 test methods, 86 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 

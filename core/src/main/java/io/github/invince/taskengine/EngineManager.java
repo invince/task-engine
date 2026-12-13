@@ -35,6 +35,9 @@ public final class EngineManager implements AutoCloseable {
     private volatile boolean startedAll;
 
     public EngineManager register(String name, TaskEngine engine) {
+        if (engine instanceof io.github.invince.taskengine.engine.EngineImpl impl) {
+            impl.setOutboxTargetResolver(this::engine);
+        }
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(engine, "engine");
         TaskEngine prev = engines.putIfAbsent(name, engine);

@@ -746,6 +746,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         }
         m.put("payloadB64", b64);
         m.put("createdAtMs", e.createdAt().toEpochMilli());
+        m.put("targetQueue", e.targetQueue() == null ? "" : e.targetQueue());
         return toJson(m);
     }
 
@@ -764,7 +765,8 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                 TaskId.of(String.valueOf(m.get("sourceTask"))),
                 ForkId.of(String.valueOf(m.get("sourceFork"))),
                 typeId, payload,
-                Instant.ofEpochMilli(((Number) m.getOrDefault("createdAtMs", 0)).longValue()));
+                Instant.ofEpochMilli(((Number) m.getOrDefault("createdAtMs", 0)).longValue()),
+                emptyToNull(String.valueOf(m.getOrDefault("targetQueue", ""))));
     }
 
     @Override

@@ -203,6 +203,8 @@ public void onSuccess(TaskContext ctx, Object result) {
 - runtime 把 outbox 记录并入 `onSucceed` 的 `TransitionPlan`（本地锁 / Redis Lua / DB 事务）；
 - 提交成功后由 relay 投递，至少一次；消费者用 `taskId` 幂等；
 - 同队列/同 slot 可以直接在终态脚本里 `XADD`，不额外引入外部 MQ。
+- 定向投递：`enqueue(targetQueue, type, payload)` 把目标引擎名随条目落账；源引擎 relay 经 `EngineManager`（按队列名注册）解析并投到目标引擎——通知类型独立成引擎/队列就走这条路。不带 targetQueue 时 relay 投到本引擎。
+- 默认引擎恰服务一个 task type（构造时强制，见 `01`）：上面的 order 引擎与 notify 引擎是刻意分开的，槽位与优先级互不饿死。
 
 ```mermaid
 sequenceDiagram

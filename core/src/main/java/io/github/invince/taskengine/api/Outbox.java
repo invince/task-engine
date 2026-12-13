@@ -16,5 +16,13 @@ package io.github.invince.taskengine.api;
  * cancellation are discarded; the handler re-runs and re-enqueues.
  */
 public interface Outbox {
+    /** Deliver on the same engine (the notification type must be registered there). */
     <I, O> void enqueue(TaskType<I, O> type, I input);
+
+    /**
+     * Deliver on the engine registered under {@code targetQueue} in the
+     * EngineManager (register engines under their queue name). Entry still
+     * persists atomically with the source task's terminal state.
+     */
+    <I, O> void enqueue(String targetQueue, TaskType<I, O> type, I input);
 }

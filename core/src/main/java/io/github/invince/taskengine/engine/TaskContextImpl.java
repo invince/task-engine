@@ -58,8 +58,13 @@ final class TaskContextImpl implements TaskContext {
         return new Outbox() {
             @Override
             public <I, O> void enqueue(TaskType<I, O> type, I input) {
+                enqueue(null, type, input);
+            }
+
+            @Override
+            public <I, O> void enqueue(String targetQueue, TaskType<I, O> type, I input) {
                 outboxCollected.add(new OutboxEntry(
-                        UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now()));
+                        UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now(), targetQueue));
             }
         };
     }

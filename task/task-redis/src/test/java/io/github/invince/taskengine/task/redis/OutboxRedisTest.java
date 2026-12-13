@@ -3,6 +3,7 @@ package io.github.invince.taskengine.task.redis;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.invince.taskengine.EngineManager;
 import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.api.EngineConfig;
@@ -40,11 +41,27 @@ class OutboxRedisTest {
     @BeforeAll static void startRedis() { REDIS.start(); }
     @AfterAll static void stopRedis() { REDIS.stop(); }
 
-    private TaskEngine engine;
-    private RedisTaskBackendOps ops;
+    static final String ORDER_Q = "outbox-it-order";
+    static final String NOTIFY_Q = "outbox-it-notify";
+
+    private EngineManager manager;
+    private RedisTaskBackendOps orderOps;
     private final List<String> notifications = new CopyOnWriteArrayList<>();
 
-    @AfterEach void tearDown() { if (engine != null) engine.close(); }
+    @AfterEach void tearDown() { if (manager != null) manager.close(); }
+
+    private EngineConfig configFor(String queue) {
+        return EngineConfig.builder()
+                .queue(queue)
+                .role(Role.FULL)
+                .spawnMode(SpawnMode.LAZY)
+                .concurrency(2)
+                .outboxPollInterval(Duration.ofMillis(50))
+                .claimTimeout(Duration.ofMillis(100))
+                .visibilityTimeout(Duration.ofSeconds(5))
+                .joinPollInterval(Duration.ofMillis(20))
+                .build();
+    }
 
     private void awaitTrue(String what, BooleanSupplier cond) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
@@ -62,12 +79,12 @@ class OutboxRedisTest {
             return "noted";
         });
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
-            ctx.outbox().enqueue(notify, "order-done:" + in);
+            ctx.outbox().enqueue(NOTIFY_Q, notify, "order-done:" + in);
             return "ok";
         });
 
         EngineConfig config = EngineConfig.builder()
-                .queue("outbox-it")
+                .queue(ORDER_Q)
                 .role(Role.FULL)
                 .spawnMode(SpawnMode.LAZY)
                 .concurrency(2)
@@ -80,19 +97,35 @@ class OutboxRedisTest {
         Map<String, Class<?>> types = Map.of(
                 "ob.order", String.class,
                 "ob.notify", String.class);
-        ops = RedisTaskBackendOps.standalone(
+        orderOps = RedisTaskBackendOps.standalone(
                 new HostAndPort(REDIS.getHost(), REDIS.getMappedPort(6379)),
                 codec, types, types,
-                RedisBackendConfig.builder("outbox-it")
+                RedisBackendConfig.builder(ORDER_Q)
                         .visibilityTimeout(Duration.ofSeconds(5))
                         .waitReplicas(0)
                         .promotionInterval(Duration.ofMillis(50))
                         .build());
-        var be = new StandardEngineBackendFactory().of(ops, new LocalWorkerBackendOps());
-        engine = TaskEngines.of(be, config, HandlerRegistry.of(order, notify), codec);
-        engine.start();
+        var orderBe = new StandardEngineBackendFactory().of(orderOps, new LocalWorkerBackendOps());
+        var orderEngine = TaskEngines.of(orderBe, config, HandlerRegistry.of(order), codec);
 
-        var fork = engine.fork(ForkOptions.defaults("ob-redis-1"));
+        var notifyOps = RedisTaskBackendOps.standalone(
+                new HostAndPort(REDIS.getHost(), REDIS.getMappedPort(6379)),
+                codec, types, types,
+                RedisBackendConfig.builder(NOTIFY_Q)
+                        .visibilityTimeout(Duration.ofSeconds(5))
+                        .waitReplicas(0)
+                        .promotionInterval(Duration.ofMillis(50))
+                        .build());
+        var notifyBe = new StandardEngineBackendFactory().of(notifyOps, new LocalWorkerBackendOps());
+        var notifyEngine = TaskEngines.of(notifyBe, configFor(NOTIFY_Q), HandlerRegistry.of(notify), codec);
+
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, orderEngine)
+                .engine(NOTIFY_Q, notifyEngine)
+                .build();
+        manager.startAll();
+
+        var fork = orderEngine.fork(ForkOptions.defaults("ob-redis-1"));
         var ref = fork.submit(order, "R1");
         fork.seal();
         fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
@@ -100,7 +133,7 @@ class OutboxRedisTest {
         awaitTrue("redis relay delivered notification", () -> notifications.size() == 1);
         assertEquals(List.of("order-done:R1"), notifications);
         // relay marks sent after submit ack: pending drains to empty
-        awaitTrue("outbox pending drained", () -> ops.pollOutbox(10).isEmpty());
+        awaitTrue("outbox pending drained", () -> orderOps.pollOutbox(10).isEmpty());
         assertTrue(ref.taskId() != null);
     }
 }

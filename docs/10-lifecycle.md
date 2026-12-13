@@ -203,6 +203,8 @@ public void onSuccess(TaskContext ctx, Object result) {
 - The runtime merges the outbox record into `onSucceed`'s `TransitionPlan` (local lock / Redis Lua / DB transaction);
 - After successful submission, a relay delivers it, at-least-once; consumers are idempotent by `taskId`;
 - Same queue/same slot can `XADD` directly in the terminal-state script, introducing no extra external MQ.
+- Targeting: `enqueue(targetQueue, type, payload)` persists the target engine name with the entry; the source engine's relay resolves it through `EngineManager` (register engines under their queue name) and submits there — this is how notification types get their own engine/queue. Without a target queue the relay delivers on the same engine.
+- Default engines serve exactly one task type (enforced at construction, see `01`): the order engine and the notify engine above are separate engines on purpose, so their slots and priorities cannot starve each other.
 
 ```mermaid
 sequenceDiagram

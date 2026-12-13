@@ -1,5 +1,6 @@
 package io.github.invince.taskengine.demo;
 
+import io.github.invince.taskengine.EngineManager;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.Fork;
 import io.github.invince.taskengine.api.ForkOptions;
@@ -20,10 +21,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * Minimal demo of the same-engine transactional outbox (local stack).
  *
- * <p>Two orders are submitted. The order handler enqueues a notification via
- * {@code ctx.outbox().enqueue(NOTIFY, ...)}; the entry is persisted atomically
- * with the order task's terminal state, and the engine's relay delivers it as
- * a notification task whose handler records the payload.
+ * <p>Two orders are submitted to the order engine (single type). The order
+ * handler enqueues a notification targeting the notify engine via
+ * {@code ctx.outbox().enqueue("demo-outbox-notify", NOTIFY, ...)}; the entry is
+ * persisted atomically with the order task's terminal state, and the order
+ * engine's relay resolves the notify engine and delivers it as a notification
+ * task whose handler records the payload.
  *
  * <p>Expected output:
  * <pre>
@@ -51,12 +54,12 @@ public final class OutboxDemoApp {
                 (payload, ctx) -> {
                     // Business event happens here; record the notification as data.
                     // It is merged into this task's terminal plan and relay-delivered later.
-                    ctx.outbox().enqueue(notify, "order-completed:" + payload);
+                    ctx.outbox().enqueue("demo-outbox-notify", notify, "order-completed:" + payload);
                     return "processed:" + payload;
                 });
 
-        EngineConfig config = EngineConfig.builder()
-                .queue("demo-outbox")
+        EngineConfig orderConfig = EngineConfig.builder()
+                .queue("demo-outbox-order")
                 .role(Role.FULL)
                 .spawnMode(SpawnMode.LAZY)
                 .concurrency(2)
@@ -64,10 +67,24 @@ public final class OutboxDemoApp {
                 .claimTimeout(Duration.ofMillis(100))
                 .joinPollInterval(Duration.ofMillis(10))
                 .build();
+        EngineConfig notifyConfig = EngineConfig.builder()
+                .queue("demo-outbox-notify")
+                .role(Role.FULL)
+                .spawnMode(SpawnMode.LAZY)
+                .concurrency(2)
+                .claimTimeout(Duration.ofMillis(100))
+                .joinPollInterval(Duration.ofMillis(10))
+                .build();
 
         List<String> orders = List.of("A1", "B1");
-        try (TaskEngine engine = LocalTaskEngines.local(config, HandlerRegistry.of(order, notify))) {
-            engine.start();
+        // One engine per type: the order engine persists outbox entries, its relay
+        // resolves the notify engine via the manager and submits there.
+        try (EngineManager manager = EngineManager.builder()
+                .engine("demo-outbox-order", LocalTaskEngines.local(orderConfig, HandlerRegistry.of(order)))
+                .engine("demo-outbox-notify", LocalTaskEngines.local(notifyConfig, HandlerRegistry.of(notify)))
+                .build()) {
+            manager.startAll();
+            TaskEngine engine = manager.engine("demo-outbox-order");
             Fork<String> fork = engine.fork(ForkOptions.defaults("demo-outbox-batch"));
             for (String id : orders) fork.submit(order, id);
             fork.seal();

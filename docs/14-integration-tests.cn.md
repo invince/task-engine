@@ -53,7 +53,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
 | demo | `RoutedIntegrationTest` | 3 | 经 TaskDispatcher 的路由 call（Redis 目标与本地回落）、dispatch 决策落账 Redis、explain 预测目标 |
 
-总计 79 个测试方法，参数化展开后 84 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+总计 81 个测试方法，参数化展开后 86 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
 
 ## 已知未覆盖（待补，按计划顺序）
 

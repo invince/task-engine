@@ -443,6 +443,9 @@ Task：
 `router.fork(...)` 是聚合句柄：submit 路由到各子 fork，join 合并各子 fork 的结果
 ；无跨 engine 原子性。
 
+
+**一引擎一 type（默认约定）**：默认引擎恰服务一个 task type，构造时强制。槽位、优先级与 claim 顺序都是队列全局的，多个 type 同引擎会让一类饿死另一类且无公平机制可挡；隔离靠拓扑保证（每 type 一个引擎/队列，经路由或 outbox relay 定向组合）。带 per-type 槽位保留的多 type 引擎变体留待以后扩展。
+
 ## 4. SPI 分层
 
 v2 的 backend 分两级：任务级只有一个接口 `TaskBackendOps`（必选），worker 级另有 `WorkerBackendOps`（接口必备，本地默认实现内置；见 §4.7）。

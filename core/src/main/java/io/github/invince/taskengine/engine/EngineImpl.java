@@ -29,6 +29,7 @@ import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -55,6 +56,12 @@ public final class EngineImpl implements TaskEngine {
     private final String instanceId;
     private ScheduledExecutorService renewer;
     private ScheduledExecutorService outboxRelay;
+    private volatile java.util.function.Function<String, TaskEngine> outboxTargetResolver;
+
+    /** Wired by EngineManager so relay can deliver entries to their target engine. */
+    public void setOutboxTargetResolver(java.util.function.Function<String, TaskEngine> resolver) {
+        this.outboxTargetResolver = resolver;
+    }
 
     public EngineImpl(EngineBackend backend, EngineConfig config, HandlerRegistry registry, Codec codec) {
         this(backend, config, registry, codec, List.of());
@@ -62,6 +69,16 @@ public final class EngineImpl implements TaskEngine {
 
     public EngineImpl(EngineBackend backend, EngineConfig config, HandlerRegistry registry, Codec codec,
                       List<TaskLifecycle> engineHooks) {
+        Objects.requireNonNull(registry, "registry");
+        if (registry.typeIds().size() != 1) {
+            // Default engine serves exactly one task type: slots/priorities are
+            // queue-global, so fairness across types cannot be guaranteed inside
+            // one engine. Separate engines per type; a multi-type engine variant
+            // with per-type slot reservation is a later extension.
+            throw new IllegalArgumentException("default engine serves exactly one task type, got "
+                    + registry.typeIds().size() + ": " + registry.typeIds()
+                    + "; register separate engines per type");
+        }
         this.backend = backend;
         this.config = config;
         this.registry = registry;
@@ -218,16 +235,41 @@ public final class EngineImpl implements TaskEngine {
 
     @SuppressWarnings("unchecked")
     private void deliverOutboxEntry(OutboxEntry entry) {
+        // Resolve target engine: null targetQueue = this engine; otherwise the
+        // EngineManager-registered engine under that name.
+        TaskEngine target = this;
+        if (entry.targetQueue() != null) {
+            var resolver = outboxTargetResolver;
+            if (resolver == null) {
+                log.error("outbox entry has targetQueue={} but no target resolver wired, dropping entryId={}",
+                        entry.targetQueue(), entry.entryId());
+                backend.taskOps().markOutboxSent(List.of(entry.entryId()));
+                return;
+            }
+            try {
+                target = resolver.apply(entry.targetQueue());
+            } catch (RuntimeException unknown) {
+                log.error("outbox target engine not found queue={}, dropping entryId={}",
+                        entry.targetQueue(), entry.entryId());
+                backend.taskOps().markOutboxSent(List.of(entry.entryId()));
+                return;
+            }
+        }
+        if (!(target instanceof EngineImpl targetImpl)) {
+            log.error("outbox target is not a standard engine, dropping entryId={}", entry.entryId());
+            backend.taskOps().markOutboxSent(List.of(entry.entryId()));
+            return;
+        }
         TaskType<Object, Object> type;
         try {
-            type = (TaskType<Object, Object>) registry.get(entry.typeId());
+            type = (TaskType<Object, Object>) targetImpl.registry().get(entry.typeId());
         } catch (RuntimeException unknown) {
-            // Poison entry (type not registered on this engine): drop to avoid a spin loop.
+            // Poison entry (type not registered on target engine): drop to avoid a spin loop.
             log.error("outbox entry type not registered, dropping entryId={} type={}", entry.entryId(), entry.typeId());
             backend.taskOps().markOutboxSent(List.of(entry.entryId()));
             return;
         }
-        var fork = fork(ForkOptions.defaults("outbox:" + entry.typeId()));
+        var fork = target.fork(ForkOptions.defaults("outbox:" + entry.typeId()));
         var options = TaskOptions.builder()
                 .idempotencyKey(entry.entryId())
                 .tags(Map.of(

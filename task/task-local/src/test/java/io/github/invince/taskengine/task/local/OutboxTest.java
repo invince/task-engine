@@ -3,6 +3,7 @@ package io.github.invince.taskengine.task.local;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.invince.taskengine.EngineManager;
 import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.FatalTaskException;
@@ -23,8 +24,16 @@ import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Two-engine topology: the order engine (one type) persists outbox entries
+ * targeting the notify engine (one type); the order engine's relay resolves
+ * the target via EngineManager and submits there.
+ */
 class OutboxTest {
-    private TaskEngine engine;
+    static final String ORDER_Q = "outbox-order-q";
+    static final String NOTIFY_Q = "outbox-notify-q";
+
+    private EngineManager manager;
 
     private final List<String> notifications = new CopyOnWriteArrayList<>();
     private final List<Map<String, String>> notificationTags = new CopyOnWriteArrayList<>();
@@ -36,20 +45,28 @@ class OutboxTest {
                 return "noted";
             });
 
-    @AfterEach void tearDown() { if (engine != null) engine.close(); }
+    @AfterEach void tearDown() { if (manager != null) manager.close(); }
 
-    private TaskEngine newEngine(TaskType<String, String> orderType) {
-        EngineConfig config = EngineConfig.builder()
-                .queue("outbox-q")
+    private EngineConfig config(String queue) {
+        return EngineConfig.builder()
+                .queue(queue)
                 .spawnMode(SpawnMode.LAZY)
                 .concurrency(2)
                 .outboxPollInterval(Duration.ofMillis(20))
                 .claimTimeout(Duration.ofMillis(100))
                 .joinPollInterval(Duration.ofMillis(10))
                 .build();
-        engine = LocalTaskEngines.local(config, HandlerRegistry.of(orderType, notify));
-        engine.start();
-        return engine;
+    }
+
+    private TaskEngine newTopology(TaskType<String, String> orderType) {
+        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderType));
+        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notify));
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, orderEngine)
+                .engine(NOTIFY_Q, notifyEngine)
+                .build();
+        manager.startAll();
+        return orderEngine;
     }
 
     private void awaitTrue(String what, BooleanSupplier cond) throws InterruptedException {
@@ -62,12 +79,12 @@ class OutboxTest {
     }
 
     @Test
-    void handlerEnqueueIsDeliveredAsNotificationTask() throws Exception {
+    void handlerEnqueueIsDeliveredToNotifyEngine() throws Exception {
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
-            ctx.outbox().enqueue(notify, "order-done:" + in);
+            ctx.outbox().enqueue(NOTIFY_Q, notify, "order-done:" + in);
             return "ok";
         });
-        var e = newEngine(order);
+        var e = newTopology(order);
         var fork = e.fork(ForkOptions.defaults("ob-1"));
         var ref = fork.submit(order, "A1");
         fork.seal();
@@ -83,11 +100,11 @@ class OutboxTest {
     void successHookEnqueueIsDelivered() throws Exception {
         var hook = new TaskLifecycle() {
             @Override public void onSuccess(TaskContext ctx, Object result) {
-                ctx.outbox().enqueue(notify, "hook-success:" + ctx.taskId().value());
+                ctx.outbox().enqueue(NOTIFY_Q, notify, "hook-success:" + ctx.taskId().value());
             }
         };
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> "ok").withLifecycle(hook);
-        var e = newEngine(order);
+        var e = newTopology(order);
         var fork = e.fork(ForkOptions.defaults("ob-2"));
         fork.submit(order, "B1");
         fork.seal();
@@ -100,13 +117,13 @@ class OutboxTest {
     void failureHookEnqueueIsDeliveredOnDeadLetter() throws Exception {
         var hook = new TaskLifecycle() {
             @Override public void onFailure(TaskContext ctx, Throwable error) {
-                ctx.outbox().enqueue(notify, "hook-failure:" + ctx.typeId());
+                ctx.outbox().enqueue(NOTIFY_Q, notify, "hook-failure:" + ctx.typeId());
             }
         };
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
             throw new FatalTaskException("boom");
         }).withLifecycle(hook);
-        var e = newEngine(order);
+        var e = newTopology(order);
         var fork = e.fork(ForkOptions.defaults("ob-3"));
         fork.submit(order, "C1");
         fork.seal();
@@ -120,11 +137,11 @@ class OutboxTest {
     void retryAttemptOutboxIsDiscardedExactlyOnceAtTerminal() throws Exception {
         AtomicInteger attempts = new AtomicInteger();
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
-            ctx.outbox().enqueue(notify, "attempt-" + ctx.attempt());
+            ctx.outbox().enqueue(NOTIFY_Q, notify, "attempt-" + ctx.attempt());
             if (attempts.incrementAndGet() == 1) throw new RetryableTaskException("again");
             return "ok";
         }).withRetry(RetryPolicy.exponential(3, Duration.ofMillis(10)));
-        var e = newEngine(order);
+        var e = newTopology(order);
         var fork = e.fork(ForkOptions.defaults("ob-4"));
         fork.submit(order, "D1");
         fork.seal();

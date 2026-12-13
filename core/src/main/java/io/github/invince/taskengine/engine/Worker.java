@@ -11,7 +11,6 @@ import io.github.invince.taskengine.api.FatalTaskException;
 import io.github.invince.taskengine.spi.ForkLedger;
 import io.github.invince.taskengine.api.RetryableTaskException;
 import io.github.invince.taskengine.api.TaskCancelledException;
-import io.github.invince.taskengine.api.TaskContext;
 import io.github.invince.taskengine.model.TaskError;
 import io.github.invince.taskengine.api.TaskHandler;
 import io.github.invince.taskengine.model.TaskState;

@@ -9,7 +9,13 @@ import java.util.Objects;
  * entryId is the consumer-side idempotency key (at-least-once delivery).
  */
 public record OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
-                          String typeId, Object payload, Instant createdAt) {
+                          String typeId, Object payload, Instant createdAt, String targetQueue) {
+
+    /** Same-engine delivery (targetQueue = null). */
+    public OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
+                       String typeId, Object payload, Instant createdAt) {
+        this(entryId, sourceTask, sourceFork, typeId, payload, createdAt, null);
+    }
     public OutboxEntry {
         Objects.requireNonNull(entryId, "entryId");
         Objects.requireNonNull(sourceTask, "sourceTask");

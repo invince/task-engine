@@ -128,18 +128,17 @@ class LocalBehaviorTest {
     @Test
     void failFastReturnsWhileSlowTaskStillRunning() throws Exception {
         CountDownLatch releaseSlow = new CountDownLatch(1);
-        var bad = TaskType.of("demo.bad", String.class, String.class, (in, ctx) -> {
-            throw new FatalTaskException("boom");
-        });
-        var slow = TaskType.of("demo.slow", String.class, String.class, (in, ctx) -> {
+        // single-type engine: behaviour switches on input
+        var mixed = TaskType.of("demo.mixed", String.class, String.class, (in, ctx) -> {
+            if ("bad".equals(in)) throw new FatalTaskException("boom");
             releaseSlow.await(10, TimeUnit.SECONDS);
             return in;
         });
-        engine = LocalTaskEngines.local(config(2), HandlerRegistry.of(bad, slow));
+        engine = LocalTaskEngines.local(config(2), HandlerRegistry.of(mixed));
         engine.start();
         var fork = engine.fork(ForkOptions.defaults("ff"));
-        fork.submit(slow, "slow");
-        fork.submit(bad, "bad");
+        fork.submit(mixed, "slow");
+        fork.submit(mixed, "bad");
         fork.seal();
         try {
             var joined = fork.join(Duration.ofSeconds(10)); // default FAIL_FAST
@@ -225,5 +224,15 @@ class LocalBehaviorTest {
         } finally {
             first.close();
         }
+    }
+
+    @Test
+    void defaultEngineRejectsMultipleTypes() {
+        var a = TaskType.of("demo.a", String.class, String.class, (in, ctx) -> in);
+        var b = TaskType.of("demo.b", String.class, String.class, (in, ctx) -> in);
+        assertThrows(IllegalArgumentException.class,
+                () -> LocalTaskEngines.local(config(1), HandlerRegistry.of(a, b)));
+        assertThrows(IllegalArgumentException.class,
+                () -> LocalTaskEngines.local(config(1), HandlerRegistry.of()));
     }
 }
