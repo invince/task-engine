@@ -61,11 +61,11 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | demo | `RoutedIntegrationTest` | 3 | 经 TaskDispatcher 的路由 call（Redis 目标与本地回落）、dispatch 决策落账 Redis、explain 预测目标 |
 | demo | `ChainDemoTest` | 4 | 极简链式 demo：1:1 单续、单引擎 1:N 展开、多引擎主链+通知扇出（数字流水线，sum 校验） |
 
-总计 133 个测试方法，参数化展开后 138 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次；TCK 12 场景 × 2 后端 = 24 次执行）。（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+总计 133 个测试方法，参数化展开后 138 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次；TCK 12 场景 × 2 后端 = 24 次执行）。
 
 ## 已知未覆盖（待补，按计划顺序）
 
-- **Conformance/TCK**（v1 收尾阶段）：抽象契约套件 + 故障注入用例，现各后端测试为手写等价场景，TCK 落地后统一收编；
+- **Conformance/TCK**：已落地（上方抽象套件 12 场景 × 双后端 + 两例混沌）；故障注入深度（哨兵切换时序、脑裂）仍待补；
 - **K8s 真集群**：spawn/list/stop 只用 fake 验证了构建与映射，未连真 API server；
 - **混沌窗口**：Redis 主从切换、网络分区、worker kill -9 后的 reclaim 时序（`08` 验收清单 §6）；
 - **性能基线**：吞吐与 join 延迟（`13` §9 的压测门槛，含 guard 策略验证）；

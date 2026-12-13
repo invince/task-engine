@@ -98,8 +98,9 @@ class ChainedEngineTest {
         var t = TaskType.of("chain.x", String.class, String.class, (in, ctx) -> in);
         var e = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(t));
         try {
-            var builder = ChainedEngine.builder().stage(t, e);
-            assertThrows(IllegalStateException.class, () -> builder.stage(t, e));
+            var builder = ChainedEngine.builder().stage(new Stage<>(e, t, List.of()));
+            assertThrows(IllegalStateException.class,
+                    () -> builder.stage(new Stage<>(e, t, List.of())));
             var chain = builder.build();
             var other = TaskType.of("chain.other", String.class, String.class, (in, ctx) -> in);
             assertThrows(IllegalArgumentException.class, () -> chain.dispatch(other, "x"));
@@ -383,7 +384,7 @@ class ChainedEngineTest {
         var t1 = TaskType.of("chain.head", Integer.class, String.class, (in, ctx) -> "x");
         var e1 = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(t1));
         try {
-            var chain = ChainedEngine.builder().stage(t1, e1).build();
+            var chain = ChainedEngine.builder().stage(new Stage<>(e1, t1, List.of())).build();
             assertThrows(IllegalArgumentException.class, () -> chain.start("not-an-int"));
         } finally {
             e1.close();
