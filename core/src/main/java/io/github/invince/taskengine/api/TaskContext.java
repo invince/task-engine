@@ -44,4 +44,12 @@ public interface TaskContext {
 
     /** Per-execution mutable tags (resource hand-off between hooks and handler). */
     Map<String, String> tags();
+
+    /**
+     * Same-engine outbox collector for notifications that must be persisted
+     * atomically with this task's terminal state (see {@link Outbox}).
+     */
+    default Outbox outbox() {
+        throw new UnsupportedOperationException("outbox is not supported by this TaskContext implementation");
+    }
 }

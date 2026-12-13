@@ -122,6 +122,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     private String delayedKey() { return base() + ":delayed"; }
     private String delayedDataKey() { return base() + ":delayed:data"; }
     private String dlqKey() { return base() + ":dlq"; }
+    private String outboxKey() { return base() + ":outbox"; }
     private String metaKey() { return base() + ":meta"; }
     private String forkHash(ForkId fork) { return base() + ":fork:" + fork.value(); }
     private String tasksKey(ForkId fork) { return forkHash(fork) + ":tasks"; }
@@ -448,7 +449,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         return withJedis(jedis -> {
             List<String> keys = List.of(forkHash(plan.fork()), tasksKey(plan.fork()), resultsKey(plan.fork()),
                     childrenKey(plan.fork()), streamKey(Priority.HIGH), streamKey(Priority.NORMAL),
-                    streamKey(Priority.LOW), delayedKey(), delayedDataKey(), dlqKey(), metaKey());
+                    streamKey(Priority.LOW), delayedKey(), delayedDataKey(), dlqKey(), metaKey(), outboxKey());
             List<String> args = new ArrayList<>();
             args.add(Long.toString(plan.expectedVersion()));                       // ARGV[1]
             args.add(plan.guard() == io.github.invince.taskengine.spi.VersionGuard.REQUIRED ? "1" : "0"); // ARGV[2]
@@ -610,6 +611,10 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
             fields.put("errorMessage", w.error() == null ? "" : String.valueOf(w.error().message()));
             fields.put("deadAtMs", Long.toString(nowMs));
             appendXadd(script, args, 10, fields);
+        } else if (mutation instanceof TransitionPlan.Mutation.AppendOutbox a) {
+            int i = args.size() + 1;
+            args.add(encodeOutboxEntry(a.entry()));
+            script.append("redis.call('RPUSH', KEYS[12], ARGV[").append(i).append("])\n");
         } else if (mutation instanceof TransitionPlan.Mutation.ScheduleDelayed sd) {
             int i = args.size() + 1;
             args.add(delayId(sd.envelope()));
@@ -720,6 +725,62 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     private String toJson(Object value) {
         try { return json.writeValueAsString(value); }
         catch (RuntimeException e) { throw new IllegalStateException("internal json encoding failed", e); }
+    }
+
+    private String encodeOutboxEntry(io.github.invince.taskengine.model.OutboxEntry e) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("entryId", e.entryId());
+        m.put("sourceTask", e.sourceTask().value());
+        m.put("sourceFork", e.sourceFork().value());
+        m.put("typeId", e.typeId());
+        Class<?> inType = inputTypes.get(e.typeId());
+        String b64 = "";
+        if (inType != null && e.payload() != null) {
+            b64 = Base64.getEncoder().encodeToString(codec.encode(e.payload(), (Class) inType));
+        }
+        m.put("payloadB64", b64);
+        m.put("createdAtMs", e.createdAt().toEpochMilli());
+        return toJson(m);
+    }
+
+    @SuppressWarnings("unchecked")
+    private io.github.invince.taskengine.model.OutboxEntry decodeOutboxEntry(String raw) {
+        Map<String, Object> m = json.readValue(raw, Map.class);
+        String typeId = String.valueOf(m.get("typeId"));
+        Class<?> inType = inputTypes.get(typeId);
+        Object payload = null;
+        String b64 = String.valueOf(m.getOrDefault("payloadB64", ""));
+        if (inType != null && !b64.isEmpty()) {
+            payload = codec.decode(Base64.getDecoder().decode(b64), (Class) inType);
+        }
+        return new io.github.invince.taskengine.model.OutboxEntry(
+                String.valueOf(m.get("entryId")),
+                io.github.invince.taskengine.model.TaskId.of(String.valueOf(m.get("sourceTask"))),
+                io.github.invince.taskengine.model.ForkId.of(String.valueOf(m.get("sourceFork"))),
+                typeId, payload,
+                java.time.Instant.ofEpochMilli(((Number) m.getOrDefault("createdAtMs", 0)).longValue()));
+    }
+
+    @Override
+    public java.util.List<io.github.invince.taskengine.model.OutboxEntry> pollOutbox(int limit) {
+        if (limit <= 0) return java.util.List.of();
+        return withJedis(jedis -> jedis.lrange(outboxKey(), 0, limit - 1L).stream()
+                .map(this::decodeOutboxEntry).toList());
+    }
+
+    @Override
+    public void markOutboxSent(java.util.Collection<String> entryIds) {
+        withJedis(jedis -> {
+            for (String id : entryIds) {
+                for (String raw : jedis.lrange(outboxKey(), 0, -1)) {
+                    if (raw.contains("\"" + id + "\"")) {
+                        jedis.lrem(outboxKey(), 1, raw);
+                        break;
+                    }
+                }
+            }
+            return null;
+        });
     }
 
     private String encodeTaskRecord(TaskRecord r) {

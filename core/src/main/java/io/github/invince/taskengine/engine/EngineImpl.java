@@ -47,6 +47,7 @@ public final class EngineImpl implements TaskEngine {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final String instanceId;
     private ScheduledExecutorService renewer;
+    private ScheduledExecutorService outboxRelay;
 
     public EngineImpl(EngineBackend backend, EngineConfig config, HandlerRegistry registry, Codec codec) {
         this(backend, config, registry, codec, List.of());
@@ -131,6 +132,7 @@ public final class EngineImpl implements TaskEngine {
             validateFingerprint();
             supervisor.start();
             startRenewer();
+            startOutboxRelay();
         }
     }
 
@@ -176,6 +178,59 @@ public final class EngineImpl implements TaskEngine {
                 try { backend.broker().renew(d); } catch (RuntimeException e) { log.debug("renew failed", e); }
             }
         }, periodMs, periodMs, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Same-engine outbox relay: polls pending entries persisted with terminal
+     * transitions and delivers each as a notification task (own fork) of the
+     * entry type registered in this engine. At-least-once: an entry is marked
+     * sent only after the notification submit is acked; a crash in between
+     * redelivers with the same entryId (idempotency key + tag).
+     */
+    private void startOutboxRelay() {
+        long periodMs = Math.max(10, config.outboxPollInterval().toMillis());
+        ThreadFactory daemon = r -> {
+            Thread t = new Thread(r, "taskengine-outbox-" + config.queue());
+            t.setDaemon(true);
+            return t;
+        };
+        outboxRelay = Executors.newSingleThreadScheduledExecutor(daemon);
+        outboxRelay.scheduleWithFixedDelay(this::pollOutboxOnce, periodMs, periodMs, TimeUnit.MILLISECONDS);
+    }
+
+    private void pollOutboxOnce() {
+        if (paused.get() || supervisor.isRetiring() || closed.get()) return;
+        try {
+            for (var entry : backend.taskOps().pollOutbox(16)) {
+                deliverOutboxEntry(entry);
+            }
+        } catch (RuntimeException e) {
+            log.debug("outbox poll failed queue={}", config.queue(), e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void deliverOutboxEntry(io.github.invince.taskengine.model.OutboxEntry entry) {
+        io.github.invince.taskengine.api.TaskType<Object, Object> type;
+        try {
+            type = (io.github.invince.taskengine.api.TaskType<Object, Object>) registry.get(entry.typeId());
+        } catch (RuntimeException unknown) {
+            // Poison entry (type not registered on this engine): drop to avoid a spin loop.
+            log.error("outbox entry type not registered, dropping entryId={} type={}", entry.entryId(), entry.typeId());
+            backend.taskOps().markOutboxSent(List.of(entry.entryId()));
+            return;
+        }
+        var fork = fork(ForkOptions.defaults("outbox:" + entry.typeId()));
+        var options = io.github.invince.taskengine.api.TaskOptions.builder()
+                .idempotencyKey(entry.entryId())
+                .tags(Map.of(
+                        "outbox.entryId", entry.entryId(),
+                        "outbox.sourceTaskId", entry.sourceTask().value(),
+                        "outbox.sourceForkId", entry.sourceFork().value()))
+                .build();
+        fork.submit(type, entry.payload(), options);
+        fork.seal();
+        backend.taskOps().markOutboxSent(List.of(entry.entryId()));
     }
 
     @Override public void pause() { paused.set(true); }
@@ -226,6 +281,7 @@ public final class EngineImpl implements TaskEngine {
         if (closed.compareAndSet(false, true)) {
             stop();
             if (renewer != null) renewer.shutdownNow();
+            if (outboxRelay != null) outboxRelay.shutdownNow();
             backend.close();
         }
     }

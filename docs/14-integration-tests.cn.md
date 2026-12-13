@@ -34,7 +34,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 
 | 模块 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|---|
-| core | `LedgerPolicyTest` | 7 | submit 分配序号、sealed 拒绝、SKIP 判定、成功 settle、重试状态与延迟副本、失败写 DLQ、空 fork seal |
+| core | `LedgerPolicyTest` | 8 | submit 分配序号、sealed 拒绝、SKIP 判定、成功 settle、重试状态与延迟副本、失败写 DLQ、空 fork seal |
 | core | `RetryPolicyTest` | 5 | 指数退避与封顶、attempt 边界、none/fixed、参数校验 |
 | core | `EngineConfigTest` | 5 | 默认值、concurrency 别名、EAGER 组合校验、queue 必填 |
 | core | `HandlerRegistryTest` | 4 | 重复 typeId 拒绝、未知类型、指纹稳定性（注册序无关）与敏感性（schema/codec/集合） |
@@ -43,15 +43,17 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | task-local | `LocalBehaviorTest` | 11 | 空 fork、seal 后提交被拒、未知类型拒绝、maxTasks 拒绝、NONE 模式、优先级领取序、FAIL_FAST 快返而慢任务在途、WAIT_ALL 收双失败、deadline 过期不执行、retention 到期 EXPIRED、双 engine 指纹冲突启动失败 |
 | task-local | `WorkerPullBehaviorTest` | 4 | EAGER 预拉、LAZY PERMANENT 按需拉且闲置复用、LAZY ONESHOT 一任务一槽位退出、显式 requestWorker bootstrap |
 | task-local | `RoutedEngineTest` | 6 | 路由规则命中、fallback、explain 不提交、决策落账（目标后端 TaskRecord）、重复 ruleId 拒绝、谓词异常中断提交 |
+| task-local | `OutboxTest` | 4 | handler enqueue 投递通知任务、onSuccess/onFailure 钩子 enqueue、重试尝试条目丢弃（终态恰一次） |
 | worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn 按幂等键去重、stop 中断后列表排空（含 list/stats 映射） |
 | task-redis | `RedisEngineTest` | 4 | submit/join（Streams+Lua）、重试延迟提升（ZSET+HASH→stream）、投影快照只取目标 task、指纹单调写入规则 |
+| task-redis | `OutboxRedisTest` | 1 | outbox 条目经 Lua RPUSH 与 succeed plan 一起落账、relay 投递通知任务、mark-sent 后 pending 排空 |
 | codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record 往返、坏字节解码失败 |
 | worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker 幂等 spawn 与构建形状、按 handle 精确 stop、list/stats 状态映射（fake JobApi） |
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
 | demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
 | demo | `RoutedIntegrationTest` | 3 | 经 TaskDispatcher 的路由 call（Redis 目标与本地回落）、dispatch 决策落账 Redis、explain 预测目标 |
 
-总计 73 个测试方法，参数化展开后 78 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+总计 79 个测试方法，参数化展开后 84 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
 
 ## 已知未覆盖（待补，按计划顺序）
 

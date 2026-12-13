@@ -59,6 +59,18 @@ public interface TaskBackendOps extends AutoCloseable {
     /** Queue counters for status/drain/metrics: ready, in-flight, delayed, dead-letter counts. */
     BrokerStatus status();
 
+    /**
+     * Pending outbox entries (oldest first, up to {@code limit}); non-destructive:
+     * entries stay pending until {@link #markOutboxSent}. Default: no outbox support.
+     */
+    default List<io.github.invince.taskengine.model.OutboxEntry> pollOutbox(int limit) {
+        return List.of();
+    }
+
+    /** Remove outbox entries after successful delivery to the notification task. Default: no-op. */
+    default void markOutboxSent(java.util.Collection<String> entryIds) {
+    }
+
     // --- ledger state (called via ForkLedger) ---
 
     /**

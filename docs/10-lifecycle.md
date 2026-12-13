@@ -191,7 +191,7 @@ public void onSuccess(TaskContext ctx, Object result) {
   and the hook will not run again either — so redelivery will not resend; real duplication comes from MQ's own retries).
 - Suitable only for notifications where "losing it does not matter".
 
-### 6.2 Same-engine queue: outbox (proposed API, pending decision)
+### 6.2 Same-engine queue: outbox (implemented)
 
 ```java
 @Override

@@ -132,9 +132,12 @@ final class Worker {
             Object result = ((TaskHandler<Object, Object>) type.handler())
                     .handle(delivery.envelope().payload(), ctx);
             checkResultSize(type, result);
-            completion = ledger.onSucceed(delivery, result);
+            // Terminal hooks run before the apply so ctx.outbox() entries collected
+            // by handler/hooks merge atomically into the succeed plan. If a cancel
+            // wins the race the plan (and its outbox rows) is discarded.
+            chain.onSuccess(ctx, result, typeHooks);
+            completion = ledger.onSucceed(delivery, result, ctx.drainOutbox());
             if (completion.outcome() == Completion.Outcome.APPLIED) {
-                chain.onSuccess(ctx, result, typeHooks);
                 outcome = new TaskOutcome(ctx.taskId(), ctx.typeId(), ctx.attempt(),
                         TaskState.SUCCEEDED, null, ctx.startedAt(), Instant.now());
             } else if (completion.outcome() == Completion.Outcome.CANCELLED) {
@@ -193,10 +196,13 @@ final class Worker {
     private Completion failDelivery(Delivery delivery, Throwable t, TaskContextImpl ctx,
                                     List<TaskLifecycle> typeHooks) {
         TaskError err = TaskError.of(t, false);
-        Completion c = engine.ledger().onFail(delivery, err);
-        if (c.outcome() == Completion.Outcome.APPLIED && ctx != null) {
+        java.util.List<io.github.invince.taskengine.model.OutboxEntry> entries = List.of();
+        if (ctx != null) {
             engine.lifecycleChain().onFailure(ctx, t, typeHooks);
-        } else if (c.outcome() == Completion.Outcome.CANCELLED && ctx != null) {
+            entries = ctx.drainOutbox();
+        }
+        Completion c = engine.ledger().onFail(delivery, err, entries);
+        if (c.outcome() == Completion.Outcome.CANCELLED && ctx != null) {
             engine.lifecycleChain().onCancelled(ctx, typeHooks);
         }
         return c;

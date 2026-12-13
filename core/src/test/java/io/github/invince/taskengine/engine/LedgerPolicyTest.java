@@ -50,6 +50,22 @@ class LedgerPolicyTest {
     }
 
     @Test
+    void succeedAndFailPlansCarryOutboxMutations() {
+        var snap = snapshot(ForkState.SEALED, 1, Map.of(task, record(TaskState.RUNNING, 1)));
+        var entry = new io.github.invince.taskengine.model.OutboxEntry("e1", task, fork, "demo.notify",
+                "payload", Instant.now());
+        var succeed = policy.planSucceed(snap, new Delivery(envelope(), "d1", 1, "worker-1"), "out", List.of(entry));
+        assertTrue(succeed.plan().mutations().stream().anyMatch(m -> m instanceof TransitionPlan.Mutation.AppendOutbox a
+                && a.entry().equals(entry)));
+        var fail = policy.planFail(snap, new Delivery(envelope(), "d1", 1, "worker-1"),
+                TaskError.of(new RuntimeException("x"), false), List.of(entry));
+        assertTrue(fail.plan().mutations().stream().anyMatch(m -> m instanceof TransitionPlan.Mutation.AppendOutbox));
+        // no-outbox overloads stay mutation-clean
+        var plain = policy.planSucceed(snap, new Delivery(envelope(), "d1", 1, "worker-1"), "out");
+        assertTrue(plain.plan().mutations().stream().noneMatch(m -> m instanceof TransitionPlan.Mutation.AppendOutbox));
+    }
+
+    @Test
     void submitAllocatesSequenceAndEnqueues() {
         var snap = snapshot(ForkState.OPEN, 0, Map.of());
         TransitionPlan plan = policy.planSubmit(snap, envelope());

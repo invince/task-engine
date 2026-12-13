@@ -191,7 +191,7 @@ public void onSuccess(TaskContext ctx, Object result) {
   钩子也不会再执行——所以重投不会重复发；真正重复来自 MQ 自身重试）。
 - 只适合“丢了也无所谓”的通知。
 
-### 6.2 同 engine 队列：outbox（建议 API，待决）
+### 6.2 同 engine 队列：outbox（已实现）
 
 ```java
 @Override

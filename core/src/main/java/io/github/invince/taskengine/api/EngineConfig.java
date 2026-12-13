@@ -27,7 +27,8 @@ public record EngineConfig(
         boolean schedulerEnabled,
         boolean fingerprintWriter,
         boolean abortOnClose,
-        int schemaVersion) {
+        int schemaVersion,
+        Duration outboxPollInterval) {
 
     public EngineConfig {
         Objects.requireNonNull(queue, "queue");
@@ -46,6 +47,7 @@ public record EngineConfig(
                 ? RetryPolicy.exponential(3, Duration.ofSeconds(1)) : defaultRetry;
         consumerGroup = consumerGroup == null ? "default" : consumerGroup;
         if (schemaVersion <= 0) schemaVersion = 1;
+        outboxPollInterval = outboxPollInterval == null ? Duration.ofMillis(200) : outboxPollInterval;
         validateCombination(spawnMode, defaultWorkerKind, maxSlots);
     }
 
@@ -74,6 +76,7 @@ public record EngineConfig(
         private Duration shutdownGrace = Duration.ofSeconds(30);
         private Duration defaultForkRetention = Duration.ofHours(24);
         private Duration joinPollInterval = Duration.ofMillis(200);
+        private Duration outboxPollInterval = Duration.ofMillis(200);
         private int maxPayloadBytes = 1 << 20;
         private long maxResultBytes = 1L << 22;
         private RetryPolicy defaultRetry = RetryPolicy.exponential(3, Duration.ofSeconds(1));
@@ -96,6 +99,7 @@ public record EngineConfig(
         public Builder shutdownGrace(Duration d) { this.shutdownGrace = d; return this; }
         public Builder defaultForkRetention(Duration d) { this.defaultForkRetention = d; return this; }
         public Builder joinPollInterval(Duration d) { this.joinPollInterval = d; return this; }
+        public Builder outboxPollInterval(Duration d) { this.outboxPollInterval = d; return this; }
         public Builder maxPayloadBytes(int n) { this.maxPayloadBytes = n; return this; }
         public Builder maxResultBytes(long n) { this.maxResultBytes = n; return this; }
         public Builder defaultRetry(RetryPolicy p) { this.defaultRetry = p; return this; }
@@ -112,7 +116,7 @@ public record EngineConfig(
             return new EngineConfig(queue, keyPrefix, role, defaultWorkerKind, spawnMode, maxSlots,
                     claimTimeout, visibilityTimeout, shutdownGrace, defaultForkRetention, joinPollInterval,
                     maxPayloadBytes, maxResultBytes, defaultRetry, consumerGroup, schedulerEnabled,
-                    fingerprintWriter, abortOnClose, schemaVersion);
+                    fingerprintWriter, abortOnClose, schemaVersion, outboxPollInterval);
         }
     }
 }

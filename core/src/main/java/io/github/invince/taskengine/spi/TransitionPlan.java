@@ -38,6 +38,7 @@ public record TransitionPlan(
                           long failedDelta, long cancelledDelta, long submittedDelta,
                           long linksDelta, Instant settledAt) implements Mutation {}
         record WriteDeadLetter(Envelope envelope, TaskError error) implements Mutation {}
+        record AppendOutbox(io.github.invince.taskengine.model.OutboxEntry entry) implements Mutation {}
         record LinkChild(ForkId child) implements Mutation {}
         record CancelSubtree(TaskError reason) implements Mutation {}
     }

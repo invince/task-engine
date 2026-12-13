@@ -1,0 +1,20 @@
+package io.github.invince.taskengine.model;
+
+import java.time.Instant;
+import java.util.Objects;
+
+/**
+ * One pending notification persisted atomically with the source task's
+ * terminal transition. The payload is pure data (same rule as Envelope);
+ * entryId is the consumer-side idempotency key (at-least-once delivery).
+ */
+public record OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
+                          String typeId, Object payload, Instant createdAt) {
+    public OutboxEntry {
+        Objects.requireNonNull(entryId, "entryId");
+        Objects.requireNonNull(sourceTask, "sourceTask");
+        Objects.requireNonNull(sourceFork, "sourceFork");
+        Objects.requireNonNull(typeId, "typeId");
+        Objects.requireNonNull(createdAt, "createdAt");
+    }
+}

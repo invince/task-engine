@@ -81,16 +81,23 @@ public final class LedgerPolicy {
     }
 
     public Outcome planSucceed(ForkSnapshot snap, Delivery delivery, Object result) {
+        return planSucceed(snap, delivery, result, List.of());
+    }
+
+    public Outcome planSucceed(ForkSnapshot snap, Delivery delivery, Object result,
+                               List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
         TaskRecord rec = snap.task(delivery.envelope().taskId());
         String invalid = invalidReason(snap, rec, delivery);
         if (invalid != null) return outcomeForInvalid(snap, rec, invalid);
         Instant now = Instant.now();
         boolean settle = snap.state() == ForkState.SEALED && snap.pending() - 1 == 0;
-        return Outcome.applied(new TransitionPlan(snap.forkId(), snap.version(), VersionGuard.SKIP, false, 0, List.of(
+        var mutations = new java.util.ArrayList<Mutation>(List.of(
                 new Mutation.SetTask(rec.taskId(), TaskState.SUCCEEDED, rec.attempt(), null, null, now,
                         rec.owner(), rec.startedAt(), false),
                 new Mutation.AppendResult(rec.sequence(), rec.taskId(), result),
-                new Mutation.UpdateFork(settle ? ForkState.DONE : null, -1, 1, 0, 0, 0, 0, settle ? now : null))));
+                new Mutation.UpdateFork(settle ? ForkState.DONE : null, -1, 1, 0, 0, 0, 0, settle ? now : null)));
+        if (outbox != null) outbox.forEach(e -> mutations.add(new Mutation.AppendOutbox(e)));
+        return Outcome.applied(new TransitionPlan(snap.forkId(), snap.version(), VersionGuard.SKIP, false, 0, mutations));
     }
 
     public Outcome planRetry(ForkSnapshot snap, Delivery delivery, TaskError error, Instant dueAt) {
@@ -106,16 +113,23 @@ public final class LedgerPolicy {
     }
 
     public Outcome planFail(ForkSnapshot snap, Delivery delivery, TaskError error) {
+        return planFail(snap, delivery, error, List.of());
+    }
+
+    public Outcome planFail(ForkSnapshot snap, Delivery delivery, TaskError error,
+                            List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
         TaskRecord rec = snap.task(delivery.envelope().taskId());
         String invalid = invalidReason(snap, rec, delivery);
         if (invalid != null) return outcomeForInvalid(snap, rec, invalid);
         Instant now = Instant.now();
         boolean settle = snap.state() == ForkState.SEALED && snap.pending() - 1 == 0;
-        return Outcome.applied(new TransitionPlan(snap.forkId(), snap.version(), VersionGuard.SKIP, false, 0, List.of(
+        var mutations = new java.util.ArrayList<Mutation>(List.of(
                 new Mutation.SetTask(rec.taskId(), TaskState.DEAD_LETTERED, rec.attempt(), error, null, now,
                         rec.owner(), rec.startedAt(), false),
                 new Mutation.WriteDeadLetter(delivery.envelope(), error),
-                new Mutation.UpdateFork(settle ? ForkState.DONE : null, -1, 0, 1, 0, 0, 0, settle ? now : null))));
+                new Mutation.UpdateFork(settle ? ForkState.DONE : null, -1, 0, 1, 0, 0, 0, settle ? now : null)));
+        if (outbox != null) outbox.forEach(e -> mutations.add(new Mutation.AppendOutbox(e)));
+        return Outcome.applied(new TransitionPlan(snap.forkId(), snap.version(), VersionGuard.SKIP, false, 0, mutations));
     }
 
     /** Returns a plan only for not-started tasks; running tasks get a cancel marker plan. */

@@ -19,6 +19,8 @@ final class TaskContextImpl implements TaskContext {
     private final CancellationToken token = new CancellationToken();
     private final Map<String, String> tags;
     private final EngineImpl engine;
+    private final java.util.List<io.github.invince.taskengine.model.OutboxEntry> outboxCollected =
+            new java.util.ArrayList<>();
 
     TaskContextImpl(EngineImpl engine, Delivery delivery) {
         this.engine = engine;
@@ -43,6 +45,24 @@ final class TaskContextImpl implements TaskContext {
     @Override public <R> Fork<R> forkDetached(ForkOptions options) { return engine.fork(options); }
 
     @Override public Map<String, String> tags() { return tags; }
+
+    @Override
+    public io.github.invince.taskengine.api.Outbox outbox() {
+        return new io.github.invince.taskengine.api.Outbox() {
+            @Override
+            public <I, O> void enqueue(io.github.invince.taskengine.api.TaskType<I, O> type, I input) {
+                outboxCollected.add(new io.github.invince.taskengine.model.OutboxEntry(
+                        java.util.UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now()));
+            }
+        };
+    }
+
+    /** Drain collected entries for the terminal plan; discarded on retry/cancel paths. */
+    java.util.List<io.github.invince.taskengine.model.OutboxEntry> drainOutbox() {
+        var drained = java.util.List.copyOf(outboxCollected);
+        outboxCollected.clear();
+        return drained;
+    }
 
     CancellationToken token() { return token; }
 

@@ -21,6 +21,18 @@ public interface ForkLedger {
     Completion onSucceed(Delivery delivery, Object result);
     Completion onRetry(Delivery delivery, TaskError error, Instant dueAt);
     Completion onFail(Delivery delivery, TaskError error);
+
+    /** Succeed with outbox entries merged atomically into the terminal plan. */
+    default Completion onSucceed(Delivery delivery, Object result,
+                                 List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+        return onSucceed(delivery, result);
+    }
+
+    /** Fail (dead-letter) with outbox entries merged atomically into the terminal plan. */
+    default Completion onFail(Delivery delivery, TaskError error,
+                              List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+        return onFail(delivery, error);
+    }
     void onCancelTask(ForkId fork, TaskId task, TaskError reason);
 
     boolean seal(ForkId fork);

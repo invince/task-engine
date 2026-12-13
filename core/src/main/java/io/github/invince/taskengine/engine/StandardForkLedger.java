@@ -84,9 +84,15 @@ public final class StandardForkLedger implements ForkLedger {
 
     @Override
     public Completion onSucceed(Delivery delivery, Object result) {
+        return onSucceed(delivery, result, List.of());
+    }
+
+    @Override
+    public Completion onSucceed(Delivery delivery, Object result,
+                                List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
         return transition(delivery, () -> {
             ForkSnapshot snap = snapshotFor(delivery);
-            return policy.planSucceed(snap, delivery, result);
+            return policy.planSucceed(snap, delivery, result, outbox);
         });
     }
 
@@ -100,9 +106,15 @@ public final class StandardForkLedger implements ForkLedger {
 
     @Override
     public Completion onFail(Delivery delivery, TaskError error) {
+        return onFail(delivery, error, List.of());
+    }
+
+    @Override
+    public Completion onFail(Delivery delivery, TaskError error,
+                             List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
         return transition(delivery, () -> {
             ForkSnapshot snap = snapshotFor(delivery);
-            return policy.planFail(snap, delivery, error);
+            return policy.planFail(snap, delivery, error, outbox);
         });
     }
 

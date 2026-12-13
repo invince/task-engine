@@ -94,6 +94,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     private final DelayQueue<DelayedItem> delayed = new DelayQueue<>();
     private final Map<ForkId, ForkRecord> forks = new ConcurrentHashMap<>();
     private final List<DeadEntry> deadLetters = new CopyOnWriteArrayList<>();
+    private final List<io.github.invince.taskengine.model.OutboxEntry> outbox = new CopyOnWriteArrayList<>();
     private final Map<String, List<Consumer<String>>> watchers = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile String metaFingerprint;
@@ -349,6 +350,8 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
             }
         } else if (mutation instanceof TransitionPlan.Mutation.WriteDeadLetter w) {
             deadLetters.add(new DeadEntry(w.envelope(), w.error(), Instant.now()));
+        } else if (mutation instanceof TransitionPlan.Mutation.AppendOutbox a) {
+            outbox.add(a.entry());
         } else if (mutation instanceof TransitionPlan.Mutation.ScheduleDelayed sd) {
             long due = sd.dueAt().toEpochMilli();
             delayed.offer(new DelayedItem(sd.envelope(), due));
@@ -442,6 +445,22 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     /** Test/ops visibility into dead letters. */
     public List<io.github.invince.taskengine.model.Envelope> deadLetterEnvelopes() {
         return deadLetters.stream().map(DeadEntry::envelope).toList();
+    }
+
+    @Override
+    public java.util.List<io.github.invince.taskengine.model.OutboxEntry> pollOutbox(int limit) {
+        if (limit <= 0) return java.util.List.of();
+        synchronized (outbox) {
+            return outbox.stream().limit(limit).toList();
+        }
+    }
+
+    @Override
+    public void markOutboxSent(java.util.Collection<String> entryIds) {
+        var ids = new java.util.HashSet<>(entryIds);
+        synchronized (outbox) {
+            outbox.removeIf(e -> ids.contains(e.entryId()));
+        }
     }
 
     @Override
