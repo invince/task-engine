@@ -207,26 +207,25 @@ public void onSuccess(TaskContext ctx, Object result) {
 ```mermaid
 sequenceDiagram
     autonumber
-    participant H as Handler / onSuccess 钩子（worker 线程）
-    participant C as TaskContextImpl 收集器（内存 list）
-    participant L as LedgerPolicy（plan 构建）
-    participant B as 后端（原子 apply）
-    participant R as Outbox relay（EngineImpl 线程）
-    participant N as 通知任务（独立 fork）
-
+    participant H as "Handler / 钩子"
+    participant C as "Context 收集器"
+    participant L as "LedgerPolicy"
+    participant B as "后端"
+    participant R as "Outbox relay"
+    participant N as "通知任务"
     H->>C: ctx.outbox().enqueue(NOTIFY, payload)
-    Note over C: 条目只在内存 list 里；<br/>此处崩溃即丢失（任务会重投再执行）
-    H->>L: Worker 在终态前 drain list 并入 onSucceed / onFail
-    L->>L: plan = [SetTask 终态, AppendResult/WriteDeadLetter,<br/>UpdateFork, AppendOutbox x N]
-    L->>B: apply(plan) — 一个原子单元
-    Note over B: 本地：同一 fork 锁&nbsp;&nbsp;|&nbsp;&nbsp;Redis：同一段 Lua<br/>（终态写入 + RPUSH outbox list 一起）
-    loop 每 outboxPollInterval（默认 200ms）
+    Note over C: 只在内存, 此处崩溃条目丢失, 任务会重投
+    H->>L: Worker 把 list drain 进 onSucceed / onFail
+    L->>L: plan = 终态 SetTask + 结果 + AppendOutbox 条目
+    L->>B: apply 整批作为一个原子单元
+    Note over B: 本地同一 fork 锁, Redis 同一段 Lua 内 RPUSH
+    loop 每 outboxPollInterval, 默认 200ms
         R->>B: pollOutbox(16)
-        B-->>R: pending 条目（最旧优先）
-        R->>N: fork.submit(type, payload)，entryId 作幂等键，<br/>tags 带 outbox.entryId / outbox.sourceTaskId，seal
-        R->>B: markOutboxSent(entryId) — 从 pending 列表移除
+        B-->>R: pending 条目, 最旧优先
+        R->>N: 提交通知 fork, entryId 作幂等键, seal
+        R->>B: markOutboxSent(entryId)
     end
-    N->>N: handler 拿 payload + tags 执行；<br/>消费方按 entryId 去重（at-least-once）
+    N->>N: handler 拿 payload 和 tags 执行, 按 entryId 去重
 ```
 
 条目进入 list 之后的处理链：

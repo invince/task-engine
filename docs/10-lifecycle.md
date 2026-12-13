@@ -207,26 +207,25 @@ public void onSuccess(TaskContext ctx, Object result) {
 ```mermaid
 sequenceDiagram
     autonumber
-    participant H as Handler / onSuccess hook (worker thread)
-    participant C as TaskContextImpl collector (in-memory list)
-    participant L as LedgerPolicy (plan builder)
-    participant B as Backend (atomic apply)
-    participant R as Outbox relay (EngineImpl thread)
-    participant N as Notification task (own fork)
-
+    participant H as "Handler / hook"
+    participant C as "Context collector"
+    participant L as "LedgerPolicy"
+    participant B as "Backend"
+    participant R as "Outbox relay"
+    participant N as "Notification task"
     H->>C: ctx.outbox().enqueue(NOTIFY, payload)
-    Note over C: entries sit in the in-memory list only;<br/>crash here loses them (task redelivers)
+    Note over C: memory only, crash here loses entries, task redelivers
     H->>L: Worker drains list into onSucceed / onFail
-    L->>L: plan = [SetTask terminal, AppendResult/WriteDeadLetter,<br/>UpdateFork, AppendOutbox x N]
-    L->>B: apply(plan) — one atomic unit
-    Note over B: local: same fork lock&nbsp;&nbsp;|&nbsp;&nbsp;Redis: same Lua script<br/>(terminal state + RPUSH outbox list together)
-    loop every outboxPollInterval (default 200ms)
+    L->>L: plan = terminal SetTask + result + AppendOutbox entries
+    L->>B: apply plan as one atomic unit
+    Note over B: local same fork lock, Redis same Lua script with RPUSH
+    loop every outboxPollInterval, default 200ms
         R->>B: pollOutbox(16)
-        B-->>R: pending entries (oldest first)
-        R->>N: fork.submit(type, payload), entryId as idempotencyKey,<br/>tags outbox.entryId / outbox.sourceTaskId, then seal
-        R->>B: markOutboxSent(entryId) — removes from pending list
+        B-->>R: pending entries, oldest first
+        R->>N: submit notification fork, entryId idempotency key, seal
+        R->>B: markOutboxSent(entryId)
     end
-    N->>N: handler executes with payload + tags;<br/>consumer dedupes on entryId (at-least-once)
+    N->>N: handler runs with payload and tags, dedupe on entryId
 ```
 
 What happens after an entry lands in the list:
