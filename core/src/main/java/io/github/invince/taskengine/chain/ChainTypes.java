@@ -1,5 +1,6 @@
 package io.github.invince.taskengine.chain;
 
+import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.TaskContext;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
@@ -110,14 +111,31 @@ public final class ChainTypes {
      * Mapper result {@link Iterable} expands to many next tasks, anything
      * else is a single next input; null elements are skipped.
      */
+    /**
+     * A stage type decorated with its outgoing edges, paired with the edge
+     * list that produced it. Register {@link #type} in the stage engine and
+     * declare the stage to ChainedEngine via {@link #toStage} — the edges
+     * are mentioned exactly once, at decoration time.
+     */
+    public record Staged<I, O>(TaskType<I, O> type, List<NextEdge> edges) {
+        public Staged {
+            Objects.requireNonNull(type, "type");
+            edges = List.copyOf(Objects.requireNonNull(edges, "edges"));
+        }
+
+        public Stage<I, O> toStage(TaskEngine engine) {
+            return new Stage<>(engine, type, edges);
+        }
+    }
+
     /** Single-edge form: the common one-successor stage needs no list construction. */
-    public static <I, O> TaskType<I, O> stage(TaskType<I, O> type, NextEdge edge) {
+    public static <I, O> Staged<I, O> stage(TaskType<I, O> type, NextEdge edge) {
         Objects.requireNonNull(edge, "edge");
         return stage(type, List.of(edge));
     }
 
     @SuppressWarnings("unchecked")
-    public static <I, O> TaskType<I, O> stage(TaskType<I, O> type, List<NextEdge> edges) {
+    public static <I, O> Staged<I, O> stage(TaskType<I, O> type, List<NextEdge> edges) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(edges, "edges");
         List<TaskLifecycle> hooks = new ArrayList<>(type.lifecycle());
@@ -138,7 +156,8 @@ public final class ChainTypes {
                 }
             });
         }
-        return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
+        var decorated = new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
                 type.retryPolicy(), type.defaultTimeout(), hooks);
+        return new Staged<>(decorated, edges);
     }
 }

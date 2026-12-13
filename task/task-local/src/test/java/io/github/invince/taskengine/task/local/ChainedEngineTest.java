@@ -387,15 +387,15 @@ class ChainedEngineTest {
         var notifyEngine = LocalTaskEngines.local(config("uni-notify"), HandlerRegistry.of(notify));
         var smsEngine = LocalTaskEngines.local(config("uni-sms"), HandlerRegistry.of(sms));
 
-        var deliverDecorated = ChainTypes.stage(deliverPlain,
+        var deliverStaged = ChainTypes.stage(deliverPlain,
                 NextEdge.notify(smsEngine, sms, r -> "sms:" + r));
-        var deliverEngine = LocalTaskEngines.local(config("uni-deliver"), HandlerRegistry.of(deliverDecorated));
+        var deliverEngine = LocalTaskEngines.local(config("uni-deliver"), HandlerRegistry.of(deliverStaged.type()));
 
         var orderEdges = List.of(
                 NextEdge.main(deliverEngine, deliverPlain, r -> "deliver-for:" + r),
                 NextEdge.notify(notifyEngine, notify, r -> "notify:" + r));
-        var orderDecorated = ChainTypes.stage(orderPlain, orderEdges);
-        var orderEngine = LocalTaskEngines.local(config("uni-order"), HandlerRegistry.of(orderDecorated));
+        var orderStaged = ChainTypes.stage(orderPlain, orderEdges);
+        var orderEngine = LocalTaskEngines.local(config("uni-order"), HandlerRegistry.of(orderStaged.type()));
 
         manager = EngineManager.builder()
                 .engine("uni-order", orderEngine)
@@ -405,11 +405,10 @@ class ChainedEngineTest {
                 .build();
         manager.startAll();
 
-        var orderStageDecl = new Stage<>(orderEngine, orderDecorated, orderEdges);
+        var orderStageDecl = orderStaged.toStage(orderEngine);
         var chain = ChainedEngine.builder()
                 .stage(orderStageDecl)
-                .stage(new Stage<>(deliverEngine, deliverDecorated,
-                        List.of(NextEdge.notify(smsEngine, sms, r -> "sms:" + r))))
+                .stage(deliverStaged.toStage(deliverEngine))
                 .stage(new Stage<>(notifyEngine, notify, List.of()))
                 .stage(new Stage<>(smsEngine, sms, List.of()))
                 .build();
