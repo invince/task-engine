@@ -322,85 +322,69 @@ public final class ChainedEngine implements AutoCloseable {
             return this;
         }
 
-        // ---- integrated decl assembly (builder decorates + creates engines) ----
+        // ---- integrated layer assembly (builder decorates + creates engines) ----
 
-        private record Decl(StageDecl<?, ?> decl, String parentTypeId) {}
+        private record Decl(LayerEntry<?, ?> entry, List<String> parentTypeIds) {}
 
         private EngineFactory engineFactory;
         private final List<Decl> decls = new ArrayList<>();
-        private String lastSingleTypeId;
-        private boolean lastWasParallel;
+        private List<String> lastLayerTypeIds;
 
-        /** Factory used to create stage engines from decl configs (required for the decl path). */
+        /** Factory used to create stage engines from layer-entry configs (required for the decl path). */
         public Builder engineFactory(EngineFactory factory) {
             this.engineFactory = Objects.requireNonNull(factory, "factory");
             return this;
         }
 
+        /** Declare the head (root) stage: no incoming mapper. Must be the first declaration. */
+        public Builder stage(io.github.invince.taskengine.api.EngineConfig config,
+                             TaskType<?, ?> type) {
+            Objects.requireNonNull(config, "config");
+            Objects.requireNonNull(type, "type");
+            if (!decls.isEmpty()) {
+                throw new IllegalStateException("head stage already declared; use stage(config, type, fromPrevious) "
+                        + "for a single next layer or stage(List<LayerEntry>) for a parallel layer");
+            }
+            decls.add(new Decl(new LayerEntry<>(config, type, null), List.of()));
+            lastLayerTypeIds = List.of(type.id());
+            return this;
+        }
+
         /**
-         * Declare a stage by config+plain type. First declaration is the root
-         * (no incoming mapper); later declarations continue sequentially from
-         * the previous single stage and must carry an incoming mapper.
+         * Declare a single-stage next layer: {@code fromPrevious} maps the
+         * previous layer's stage result into this stage's input (Iterable
+         * result expands 1:N; when the previous layer is parallel, the
+         * mapper is applied per previous-stage completion).
          */
-        public Builder stage(StageDecl<?, ?> decl) {
-            Objects.requireNonNull(decl, "decl");
+        public Builder stage(io.github.invince.taskengine.api.EngineConfig config,
+                             TaskType<?, ?> type,
+                             java.util.function.Function<Object, ?> fromPrevious) {
+            return stage(List.of(new LayerEntry<>(config, type, fromPrevious)));
+        }
+
+        /**
+         * Declare a parallel next layer: each entry continues from every
+         * stage of the previous layer via its own incoming mapper.
+         */
+        public Builder stage(List<LayerEntry<?, ?>> entries) {
+            Objects.requireNonNull(entries, "entries");
             if (decls.isEmpty()) {
-                if (decl.fromPrevious() != null) {
-                    throw new IllegalStateException("first stage declaration must be the root (no incoming mapper)");
+                throw new IllegalStateException("first layer must be declared via stage(config, type) (the head)");
+            }
+            if (entries.isEmpty()) {
+                throw new IllegalStateException("layer needs at least one entry");
+            }
+            var layer = new ArrayList<String>();
+            for (LayerEntry<?, ?> entry : entries) {
+                Objects.requireNonNull(entry, "entry");
+                if (entry.fromPrevious() == null) {
+                    throw new IllegalStateException("non-root layer entries need an incoming mapper (fromPrevious): "
+                            + entry.type().id());
                 }
-                decls.add(new Decl(decl, null));
-                lastSingleTypeId = decl.type().id();
-                lastWasParallel = false;
-            } else {
-                if (lastWasParallel) {
-                    throw new IllegalStateException("previous layer is parallel; use then(parent, child) to continue from a specific stage");
-                }
-                if (decl.fromPrevious() == null) {
-                    throw new IllegalStateException("non-root stage declaration needs an incoming mapper (fromPrevious)");
-                }
-                decls.add(new Decl(decl, lastSingleTypeId));
-                lastSingleTypeId = decl.type().id();
+                decls.add(new Decl(entry, lastLayerTypeIds));
+                layer.add(entry.type().id());
             }
-            return this;
-        }
-
-        /**
-         * Attach parallel child stages to the most recent single stage:
-         * each child carries its own incoming mapper from that parent.
-         */
-        public Builder and(StageDecl<?, ?>... children) {
-            Objects.requireNonNull(children, "children");
-            if (decls.isEmpty() || lastWasParallel) {
-                throw new IllegalStateException("and() requires a preceding single stage");
-            }
-            if (children.length == 0) {
-                throw new IllegalStateException("and() needs at least one child stage");
-            }
-            for (StageDecl<?, ?> child : children) {
-                Objects.requireNonNull(child, "child");
-                if (child.fromPrevious() == null) {
-                    throw new IllegalStateException("parallel child stage needs an incoming mapper (fromPrevious)");
-                }
-                decls.add(new Decl(child, lastSingleTypeId));
-            }
-            lastSingleTypeId = null;
-            lastWasParallel = true;
-            return this;
-        }
-
-        /** Attach {@code child} explicitly after {@code parent} (e.g. continuation from one branch). */
-        public Builder then(StageDecl<?, ?> parent, StageDecl<?, ?> child) {
-            Objects.requireNonNull(parent, "parent");
-            Objects.requireNonNull(child, "child");
-            if (decls.stream().noneMatch(d -> d.decl().type().id().equals(parent.type().id()))) {
-                throw new IllegalStateException("then() parent stage not declared: " + parent.type().id());
-            }
-            if (child.fromPrevious() == null) {
-                throw new IllegalStateException("child stage declaration needs an incoming mapper (fromPrevious)");
-            }
-            decls.add(new Decl(child, parent.type().id()));
-            lastSingleTypeId = child.type().id();
-            lastWasParallel = false;
+            lastLayerTypeIds = List.copyOf(layer);
             return this;
         }
 
@@ -436,38 +420,39 @@ public final class ChainedEngine implements AutoCloseable {
             }
             var seen = new java.util.HashSet<String>();
             for (Decl d : decls) {
-                if (!seen.add(d.decl().type().id())) {
-                    throw new IllegalStateException("duplicate stage declaration for type: " + d.decl().type().id());
+                if (!seen.add(d.entry().type().id())) {
+                    throw new IllegalStateException("duplicate stage declaration for type: " + d.entry().type().id());
                 }
             }
+            // decorate: each parent type gains one continuation hook per child entry
             java.util.Map<String, java.util.List<TaskLifecycle>> hooksByType = new java.util.LinkedHashMap<>();
             for (Decl d : decls) {
-                if (d.parentTypeId() != null) {
-                    hooksByType.computeIfAbsent(d.parentTypeId(), k -> new ArrayList<>())
-                            .add(ChainTypes.continuationHook(d.decl().type(), d.decl().fromPrevious()));
+                for (String parentTypeId : d.parentTypeIds()) {
+                    hooksByType.computeIfAbsent(parentTypeId, k -> new ArrayList<>())
+                            .add(ChainTypes.continuationHook(d.entry().type(), d.entry().fromPrevious()));
                 }
             }
             Map<String, TaskEngine> engines = new LinkedHashMap<>();
             Map<String, TaskType<?, ?>> decoratedByType = new LinkedHashMap<>();
             for (Decl d : decls) {
-                var plain = d.decl().type();
+                var plain = d.entry().type();
                 var extra = hooksByType.getOrDefault(plain.id(), List.of());
                 TaskType<?, ?> decorated = extra.isEmpty() ? plain
                         : (TaskType<?, ?>) new TaskType(plain.id(), plain.inputType(), plain.resultType(),
                                 plain.handler(), plain.retryPolicy(), plain.defaultTimeout(),
                                 concatHooks(plain.lifecycle(), extra));
                 decoratedByType.put(plain.id(), decorated);
-                var registry = HandlerRegistry.of(decorated);
-                engines.put(plain.id(), engineFactory.create(d.decl().config(), registry));
+                var registry = io.github.invince.taskengine.api.HandlerRegistry.of(decorated);
+                engines.put(plain.id(), engineFactory.create(d.entry().config(), registry));
             }
             for (Decl d : decls) {
-                if (d.parentTypeId() != null) {
-                    engines.get(d.parentTypeId()).bindOutboxTarget(d.decl().type().id(), engines.get(d.decl().type().id()));
+                for (String parentTypeId : d.parentTypeIds()) {
+                    engines.get(parentTypeId).bindOutboxTarget(d.entry().type().id(), engines.get(d.entry().type().id()));
                 }
             }
             var rootDecl = decls.get(0);
-            var entry = new Stage<>(engines.get(rootDecl.decl().type().id()),
-                    decoratedByType.get(rootDecl.decl().type().id()), List.of());
+            var entry = new Stage<>(engines.get(rootDecl.entry().type().id()),
+                    decoratedByType.get(rootDecl.entry().type().id()), List.of());
             return new ChainedEngine(Map.copyOf(engines), entry, List.copyOf(engines.values()));
         }
 
