@@ -405,15 +405,16 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
+        var orderStageDecl = new Stage<>(orderEngine, orderDecorated, orderEdges);
         var chain = ChainEngine.builder()
-                .stage(new Stage<>(orderEngine, orderDecorated, orderEdges))
+                .stage(orderStageDecl)
                 .stage(new Stage<>(deliverEngine, deliverDecorated,
                         List.of(NextEdge.notify(smsEngine, sms, r -> "sms:" + r))))
                 .stage(new Stage<>(notifyEngine, notify, List.of()))
                 .stage(new Stage<>(smsEngine, sms, List.of()))
                 .build();
 
-        var started = chain.startChain(orderPlain, "A1");
+        var started = chain.startChain(orderStageDecl, "A1");
         var result = chain.join(started.chainId(), Duration.ofSeconds(10));
         assertEquals(false, result.timedOut());
         assertEquals(4, result.stages().size());

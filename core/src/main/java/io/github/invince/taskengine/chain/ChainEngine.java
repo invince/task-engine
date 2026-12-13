@@ -112,6 +112,21 @@ public final class ChainEngine {
         return new ChainRef(chainId, ref);
     }
 
+    /**
+     * Start a joinable chain from a declared stage: the stage carries both
+     * its engine and its (decorated) type, so no separate type argument —
+     * and no ambiguity about which registration the caller meant.
+     */
+    public <I, O> ChainRef startChain(Stage<I, O> stage, I input) {
+        Objects.requireNonNull(stage, "stage");
+        var registered = engineFor(stage.type());
+        if (registered != stage.engine()) {
+            throw new IllegalArgumentException("stage engine does not match the registered engine for type: "
+                    + stage.type().id());
+        }
+        return startChain(stage.type(), input);
+    }
+
     /** Synchronous entry execution on its stage engine (continuation still async via outbox). */
     public <I, O> O call(TaskType<I, O> type, I input, Duration timeout) {
         return engineFor(type).call(type, input, timeout);
