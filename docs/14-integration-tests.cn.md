@@ -26,6 +26,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | IT-03 | fatal 失败进 DLQ | failures=1、broker 状态 deadLetters ≥ 1 | ✓ | ✓ |
 | IT-04 | 暂停时 cancel 整 fork | state=CANCELLED、handler 从未执行 | ✓ | ✓ |
 | IT-05 | 优先级 claim 顺序（低先提交、高后提交，单槽位串行化在 LocalBehaviorTest 严格断言序；本矩阵只断言均完成） | 两条均完成 | ✓ | ✓ |
+| IT-06 | RoutedEngine 跨后端路由：大输入路由到 Redis 引擎、小输入回落本地引擎；RouteDecision 落账 Redis（`RoutedIntegrationTest`，不属于 5×2 矩阵） | call 命中正确目标；账本记录含 ruleId/targetQueue | ✓（回落） | ✓（路由目标） |
 
 配套的简易 demo 验收在 `LocalDemoTest`（数字 ×2 求和输出），不属于本矩阵。
 
@@ -48,8 +49,9 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker 幂等 spawn 与构建形状、按 handle 精确 stop、list/stats 状态映射（fake JobApi） |
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
 | demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
+| demo | `RoutedIntegrationTest` | 3 | 经 TaskDispatcher 的路由 call（Redis 目标与本地回落）、dispatch 决策落账 Redis、explain 预测目标 |
 
-总计 70 个测试方法，参数化展开后 75 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+总计 73 个测试方法，参数化展开后 78 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
 
 ## 已知未覆盖（待补，按计划顺序）
 

@@ -26,6 +26,7 @@ Each scenario runs once on each backend with identical assertions — this is cu
 | IT-03 | Fatal failure enters DLQ | failures=1, broker status deadLetters ≥ 1 | ✓ | ✓ |
 | IT-04 | Cancel the whole fork while paused | state=CANCELLED, handler never executed | ✓ | ✓ |
 | IT-05 | Priority claim order (low submitted first, high submitted later; single-slot serialization strictly asserts order in LocalBehaviorTest; this matrix asserts only that both complete) | Both complete | ✓ | ✓ |
+| IT-06 | RoutedEngine across backends: big input routes to a Redis engine, small input falls back to a local engine; RouteDecision persisted in the Redis ledger (demo module `RoutedIntegrationTest`, not part of the 5×2 matrix) | call results land on the correct targets; ledger record carries ruleId/targetQueue | ✓ (fallback) | ✓ (route target) |
 
 The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum output) and is not part of this matrix.
 
@@ -48,8 +49,9 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker idempotent spawn and build shape, exact stop by handle, list/stats state mapping (fake JobApi) |
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | Context assembly yields an EngineManager bean, the orders engine is built and call works |
 | demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
+| demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
 
-Total 70 test methods, 75 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 73 test methods, 78 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 
