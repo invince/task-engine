@@ -24,6 +24,9 @@
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
         </dependency>
+    <dependency><groupId>io.github.invince</groupId><artifactId>task-engine-monitor-local</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>io.github.invince</groupId><artifactId>task-engine-monitor-jdbc</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>${h2.version}</version><scope>test</scope></dependency>
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers</artifactId>

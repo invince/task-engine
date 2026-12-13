@@ -29,6 +29,11 @@ import io.github.invince.taskengine.api.TaskRef;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.model.WorkerKind;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
+import io.github.invince.taskengine.lifecycle.MonitorLifecycle;
+import io.github.invince.taskengine.spi.MonitorBackendOps;
+import io.github.invince.taskengine.spi.MonitorQuery;
+import io.github.invince.taskengine.spi.MonitorSnapshot;
+import io.github.invince.taskengine.spi.NoOpMonitorBackendOps;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -89,6 +94,23 @@ public final class EngineImpl implements TaskEngine {
         return backend.taskOps().pollOutbox(limit);
     }
 
+    /** Aggregated monitor store (separate call from taskOps/workerOps), or NoOp when not wired. */
+    public MonitorBackendOps monitorOps() {
+        var ops = backend.monitorOps();
+        return ops == null ? new NoOpMonitorBackendOps() : ops;
+    }
+
+    /** Monitor aggregates for this engine's queue since {@code since} (zeros when monitor is NoOp). */
+    public MonitorSnapshot monitorSnapshot(Instant since) {
+        return monitorOps().snapshot(config.queue(), since);
+    }
+
+    /** Recent monitor events for this engine's queue, newest first. */
+    public java.util.List<io.github.invince.taskengine.spi.MonitorEvent> monitorEvents(MonitorQuery query) {
+        var q = query.queue() == null ? new MonitorQuery(config.queue(), query.typeId(), query.kind(), query.since(), query.limit()) : query;
+        return monitorOps().list(q);
+    }
+
     /** Discard pending outbox entries by id without delivering them. */
     @Override
     public void discardOutboxEntries(Collection<String> entryIds) {
@@ -134,7 +156,18 @@ public final class EngineImpl implements TaskEngine {
         this.config = config;
         this.registry = registry;
         this.codec = codec;
-        this.lifecycleChain = new LifecycleChain(engineHooks);
+        // Monitor implantation: when the aggregated backend carries a real
+        // monitor store, splice MonitorLifecycle in as the first engine hook
+        // (before user hooks, so user hooks observe post-record state).
+        // NoOpMonitorBackendOps (the default) adds nothing.
+        List<TaskLifecycle> hooks = engineHooks;
+        MonitorBackendOps monitorOps = backend.monitorOps();
+        if (monitorOps != null && !(monitorOps instanceof NoOpMonitorBackendOps)) {
+            hooks = new java.util.ArrayList<>();
+            hooks.add(new MonitorLifecycle(monitorOps, config.queue()));
+            hooks.addAll(engineHooks);
+        }
+        this.lifecycleChain = new LifecycleChain(hooks);
         this.instanceId = config.queue() + "@" + ForkId.random().value();
         this.supervisor = new WorkerSupervisor(this, backend.workerOps());
     }

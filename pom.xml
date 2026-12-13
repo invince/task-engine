@@ -17,6 +17,8 @@
         <module>task/task-redis</module>
         <module>worker/worker-local</module>
         <module>worker/worker-k8s</module>
+        <module>monitor/monitor-local</module>
+        <module>monitor/monitor-jdbc</module>
         <module>codec/codec-jackson</module>
         <module>spring-boot-starter</module>
         <module>admin</module>
@@ -39,6 +41,7 @@
         <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
         <testcontainers.version>2.0.5</testcontainers.version>
         <lombok.version>1.18.48</lombok.version>
+        <h2.version>2.3.232</h2.version>
     </properties>
 
     <dependencies>

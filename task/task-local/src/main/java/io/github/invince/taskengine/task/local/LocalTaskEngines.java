@@ -7,6 +7,7 @@ import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.spi.NoOpWorkerBackendOps;
+import io.github.invince.taskengine.spi.MonitorBackendOps;
 import io.github.invince.taskengine.spi.WorkerBackendOps;
 import io.github.invince.taskengine.worker.local.LocalWorkerBackendOps;
 import java.util.List;
@@ -39,6 +40,19 @@ public final class LocalTaskEngines {
         Objects.requireNonNull(workerOps, "workerOps");
         var taskOps = new LocalTaskBackendOps(config.queue(), config.visibilityTimeout());
         var backend = new StandardEngineBackendFactory().of(taskOps, workerOps);
+        return TaskEngines.of(backend, config, registry, new LocalCodec(), engineHooks);
+    }
+
+    /** Local engine with a monitoring store wired as the third aggregated backend component. */
+    public static TaskEngine local(EngineConfig config, HandlerRegistry registry,
+                                   WorkerBackendOps workerOps,
+                                   List<TaskLifecycle> engineHooks,
+                                   MonitorBackendOps monitorOps) {
+        Objects.requireNonNull(config, "config");
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(workerOps, "workerOps");
+        var taskOps = new LocalTaskBackendOps(config.queue(), config.visibilityTimeout());
+        var backend = new StandardEngineBackendFactory().of(taskOps, workerOps, monitorOps);
         return TaskEngines.of(backend, config, registry, new LocalCodec(), engineHooks);
     }
 

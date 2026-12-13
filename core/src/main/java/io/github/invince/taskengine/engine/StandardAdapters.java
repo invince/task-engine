@@ -8,6 +8,8 @@ import io.github.invince.taskengine.model.Delivery;
 import io.github.invince.taskengine.spi.EngineBackend;
 import io.github.invince.taskengine.model.Envelope;
 import io.github.invince.taskengine.model.NackAction;
+import io.github.invince.taskengine.spi.MonitorBackendOps;
+import io.github.invince.taskengine.spi.NoOpMonitorBackendOps;
 import io.github.invince.taskengine.spi.NoOpWorkerBackendOps;
 import io.github.invince.taskengine.spi.SignalBus;
 import io.github.invince.taskengine.model.Subscription;
@@ -54,14 +56,20 @@ final class StandardAdapters {
     static final class Backend implements EngineBackend {
         private final TaskBackendOps taskOps;
         private final WorkerBackendOps workerOps;
+        private final MonitorBackendOps monitorOps;
         private final TaskBroker broker;
         private final StandardForkLedger ledger;
         private final DelayScheduler scheduler;
         private final SignalBus signals;
 
         Backend(TaskBackendOps taskOps, WorkerBackendOps workerOps) {
+            this(taskOps, workerOps, new NoOpMonitorBackendOps());
+        }
+
+        Backend(TaskBackendOps taskOps, WorkerBackendOps workerOps, MonitorBackendOps monitorOps) {
             this.taskOps = taskOps;
             this.workerOps = workerOps;
+            this.monitorOps = monitorOps == null ? new NoOpMonitorBackendOps() : monitorOps;
             this.broker = new Broker(taskOps);
             this.scheduler = new Scheduler(taskOps);
             this.signals = new Signals(taskOps);
@@ -70,6 +78,7 @@ final class StandardAdapters {
 
         @Override public TaskBackendOps taskOps() { return taskOps; }
         @Override public WorkerBackendOps workerOps() { return workerOps; }
+        @Override public MonitorBackendOps monitorOps() { return monitorOps; }
         @Override public TaskBroker broker() { return broker; }
         @Override public StandardForkLedger ledger() { return ledger; }
         @Override public DelayScheduler scheduler() { return scheduler; }
@@ -80,6 +89,7 @@ final class StandardAdapters {
             RuntimeException failure = null;
             try { workerOps.close(); } catch (RuntimeException e) { failure = e; }
             try { taskOps.close(); } catch (RuntimeException e) { if (failure == null) failure = e; }
+            try { monitorOps.close(); } catch (RuntimeException e) { if (failure == null) failure = e; }
             if (failure != null) throw failure;
         }
     }
