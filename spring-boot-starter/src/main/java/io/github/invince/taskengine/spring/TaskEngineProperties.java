@@ -15,6 +15,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class TaskEngineProperties {
     private Map<String, Engine> engines = new LinkedHashMap<>();
     private Manager manager = new Manager();
+    private Redis redis = new Redis();
 
     @Getter
     @Setter
@@ -23,11 +24,26 @@ public class TaskEngineProperties {
         public boolean isExitWhenQuiesced() { return exitWhenQuiesced; }
     }
 
+    /** Redis connection settings (shared by all engines using backend=redis). */
+    @Getter
+    @Setter
+    public static class Redis {
+        /** Sentinel master name; when null, standalone host/port are used. */
+        private String masterName;
+        private List<String> sentinels = List.of();
+        private String host = "127.0.0.1";
+        private int port = 6379;
+        private String password;
+        private long waitReplicas = 1;
+        private long waitTimeoutMs = 1000;
+    }
+
     @Getter
     @Setter
     public static class Engine {
         private String queue;
         private String backend = "local";
+        private String worker = "local";
         private String role = "FULL";
         private String spawnMode = "EAGER";
         private String defaultWorkerKind = "PERMANENT";

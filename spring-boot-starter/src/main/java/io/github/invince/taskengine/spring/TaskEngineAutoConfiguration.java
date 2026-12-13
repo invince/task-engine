@@ -1,25 +1,42 @@
 package io.github.invince.taskengine.spring;
 
 import io.github.invince.taskengine.EngineManager;
+import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.api.EngineConfig;
-import io.github.invince.taskengine.task.local.LocalTaskEngines;
-import io.github.invince.taskengine.model.Role;
-import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.HandlerRegistry;
+import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.codec.jackson.JacksonCodec;
+import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
+import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.model.SpawnMode;
 import io.github.invince.taskengine.model.WorkerKind;
+import io.github.invince.taskengine.spi.NoOpWorkerBackendOps;
+import io.github.invince.taskengine.spi.WorkerBackendOps;
+import io.github.invince.taskengine.task.local.LocalTaskEngines;
+import io.github.invince.taskengine.task.redis.RedisBackendConfig;
+import io.github.invince.taskengine.task.redis.RedisTaskBackendOps;
+import io.github.invince.taskengine.worker.local.LocalWorkerBackendOps;
 import java.util.Collection;
-import org.springframework.beans.factory.annotation.Autowired;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
+import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.JedisClientConfig;
+import redis.clients.jedis.JedisPool;
+import redis.clients.jedis.JedisSentinelPool;
+import redis.clients.jedis.util.Pool;
 
 /**
  * Spring assembly entry point: builds the EngineManager singleton bean,
- * adopting user-supplied TaskEngine beans and creating configured local
- * engines from properties. Core itself stays framework-free.
+ * adopting user-supplied TaskEngine beans and creating configured engines
+ * (local by default; redis when the task-redis module is on the classpath).
  */
 @AutoConfiguration
 @EnableConfigurationProperties(TaskEngineProperties.class)
@@ -34,20 +51,75 @@ public class TaskEngineAutoConfiguration {
         // Adopt pre-built TaskEngine beans first (advanced users).
         ctx.getBeansOfType(TaskEngine.class).values().forEach(e -> builder.engine(e.name(), e));
 
-        // Build configured engines that were not supplied as beans.
         @SuppressWarnings("rawtypes") Collection<TaskType<?, ?>> allTypes =
                 (Collection) ctx.getBeansOfType(TaskType.class).values();
-        props.getEngines().forEach((name, cfg) -> {
+
+        Pool<?> sharedPool = null;
+        for (var entry : props.getEngines().entrySet()) {
+            String name = entry.getKey();
+            TaskEngineProperties.Engine cfg = entry.getValue();
             EngineConfig config = toConfig(name, cfg);
             HandlerRegistry registry = registryFor(cfg, allTypes);
-            switch (cfg.getBackend() == null ? "local" : cfg.getBackend()) {
+            String backendKind = cfg.getBackend() == null ? "local" : cfg.getBackend();
+            switch (backendKind) {
                 case "local" -> builder.engine(name, LocalTaskEngines.local(config, registry));
-                case "redis" -> throw new IllegalStateException(
-                        "redis backend is not available in this build yet (module task-engine-task-redis)");
-                default -> throw new IllegalStateException("unknown taskengine backend: " + cfg.getBackend());
+                case "redis" -> {
+                    if (sharedPool == null) {
+                        sharedPool = createPool(props.getRedis());
+                        builder.sharedResource(sharedPool);
+                    }
+                    builder.engine(name, buildRedisEngine(sharedPool, props.getRedis(), config, registry, cfg));
+                }
+                default -> throw new IllegalStateException("unknown taskengine backend: " + backendKind);
             }
-        });
+        }
         return builder.build();
+    }
+
+    private TaskEngine buildRedisEngine(Pool<?> pool, TaskEngineProperties.Redis redisProps,
+                                        EngineConfig config, HandlerRegistry registry,
+                                        TaskEngineProperties.Engine cfg) {
+        var codec = JacksonCodec.cbor();
+        Map<String, Class<?>> inputTypes = new HashMap<>();
+        Map<String, Class<?>> resultTypes = new HashMap<>();
+        for (String id : registry.typeIds()) {
+            TaskType<?, ?> t = registry.get(id);
+            inputTypes.put(id, t.inputType());
+            resultTypes.put(id, t.resultType());
+        }
+        RedisBackendConfig redisConfig = RedisBackendConfig.builder(config.queue())
+                .visibilityTimeout(config.visibilityTimeout())
+                .waitReplicas(redisProps.getWaitReplicas())
+                .waitTimeoutMs(redisProps.getWaitTimeoutMs())
+                .schedulerEnabled(config.schedulerEnabled())
+                .build();
+        @SuppressWarnings("unchecked")
+        var taskOps = new RedisTaskBackendOps((Pool<redis.clients.jedis.Jedis>) pool, codec,
+                inputTypes, resultTypes, redisConfig);
+        WorkerBackendOps workerOps = switch (cfg.getWorker() == null ? "local" : cfg.getWorker()) {
+            case "local" -> new LocalWorkerBackendOps();
+            case "none" -> new NoOpWorkerBackendOps();
+            case "k8s" -> throw new IllegalStateException(
+                    "k8s worker backend is not wired by the starter yet; add task-engine-worker-k8s and assemble manually");
+            default -> throw new IllegalStateException("unknown worker backend: " + cfg.getWorker());
+        };
+        var backend = new StandardEngineBackendFactory().of(taskOps, workerOps);
+        return TaskEngines.of(backend, config, registry, codec);
+    }
+
+    private Pool<?> createPool(TaskEngineProperties.Redis redisProps) {
+        JedisClientConfig clientConfig = redisProps.getPassword() == null || redisProps.getPassword().isBlank()
+                ? DefaultJedisClientConfig.builder().build()
+                : DefaultJedisClientConfig.builder().password(redisProps.getPassword()).build();
+        if (redisProps.getMasterName() != null && !redisProps.getSentinels().isEmpty()) {
+            Set<HostAndPort> sentinels = new HashSet<>();
+            for (String s : redisProps.getSentinels()) {
+                String[] parts = s.split(":", 2);
+                sentinels.add(new HostAndPort(parts[0], Integer.parseInt(parts[1])));
+            }
+            return new JedisSentinelPool(redisProps.getMasterName(), sentinels, clientConfig, clientConfig);
+        }
+        return new JedisPool(redisProps.getHost(), redisProps.getPort());
     }
 
     private EngineConfig toConfig(String name, TaskEngineProperties.Engine cfg) {
