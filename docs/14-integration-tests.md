@@ -40,6 +40,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | core | `LifecycleChainTest` | 3 | 钩子顺序（engine 先行 / afterExecute 反向卸载）、终态钩子失败隔离、beforeExecute 失败透传 |
 | task-local | `LocalEngineTest` | 6 | 顺序结果、重试成功、fatal 进 failures、幂等重提交不重复执行、call 单结果、暂停下 cancel 不执行 |
 | task-local | `LocalBehaviorTest` | 11 | 空 fork、seal 后提交被拒、未知类型拒绝、maxTasks 拒绝、NONE 模式、优先级领取序、FAIL_FAST 快返而慢任务在途、WAIT_ALL 收双失败、deadline 过期不执行、retention 到期 EXPIRED、双 engine 指纹冲突启动失败 |
+| task-local | `WorkerPullBehaviorTest` | 4 | EAGER 预拉、LAZY PERMANENT 按需拉且闲置复用、LAZY ONESHOT 一任务一槽位退出、显式 requestWorker bootstrap |
 | worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn 按幂等键去重、stop 中断后列表排空（含 list/stats 映射） |
 | task-redis | `RedisEngineTest` | 4 | submit/join（Streams+Lua）、重试延迟提升（ZSET+HASH→stream）、投影快照只取目标 task、指纹单调写入规则 |
 | codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record 往返、坏字节解码失败 |
@@ -47,7 +48,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
 | demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
 
-总计 60 个测试方法，参数化展开后 65 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+总计 64 个测试方法，参数化展开后 69 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
 
 ## 已知未覆盖（待补，按计划顺序）
 
