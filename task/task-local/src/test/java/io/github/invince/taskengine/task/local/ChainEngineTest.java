@@ -414,11 +414,23 @@ class ChainEngineTest {
                 .stage(new Stage<>(smsEngine, sms, List.of()))
                 .build();
 
-        var started = chain.startChain(orderStageDecl, "A1");
+        var started = chain.startChain("A1");
         var result = chain.join(started.chainId(), Duration.ofSeconds(10));
         assertEquals(false, result.timedOut());
         assertEquals(4, result.stages().size());
         assertEquals(List.of("notify:processed:A1"), notifyReceived);
         assertEquals(List.of("sms:delivered:deliver-for:processed:A1"), smsReceived);
+    }
+
+    @Test
+    void startChainFromHeadValidatesInputType() {
+        var t1 = TaskType.of("chain.head", Integer.class, String.class, (in, ctx) -> "x");
+        var e1 = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(t1));
+        try {
+            var chain = ChainEngine.builder().stage(t1, e1).build();
+            assertThrows(IllegalArgumentException.class, () -> chain.startChain("not-an-int"));
+        } finally {
+            e1.close();
+        }
     }
 }

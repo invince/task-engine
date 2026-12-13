@@ -78,7 +78,7 @@ public final class ChainDemoApp {
                     .stage(stage1Decl)
                     .stage(new Stage<>(engine2, stage2))
                     .build();
-            var started = chain.startChain(stage1Decl, 5);
+            var started = chain.startChain(5);
             var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
             int stage2Out = (Integer) joined.stages().get(1).results().get(0);
@@ -108,7 +108,7 @@ public final class ChainDemoApp {
                     .stage(stage1Decl)
                     .stage(new Stage<>(engine2, stage2))
                     .build();
-            var started = chain.startChain(stage1Decl, 5);
+            var started = chain.startChain(5);
             var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
             var stage2Out = joined.stages().stream()
@@ -148,7 +148,7 @@ public final class ChainDemoApp {
                     .stage(new Stage<>(engine2, stage2))
                     .stage(new Stage<>(engine3, notify))
                     .build();
-            var started = chain.startChain(stage1Decl, 5);
+            var started = chain.startChain(5);
             var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
             var stage2Out = joined.stages().stream()

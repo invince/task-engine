@@ -49,10 +49,12 @@ public final class ChainEngine {
     private record StageFork(TaskEngine engine, ForkId forkId) {}
 
     private final Map<String, TaskEngine> stageEngines;
+    private final Stage<?, ?> entryStage;
     private final Map<String, List<StageFork>> chains = new ConcurrentHashMap<>();
 
-    private ChainEngine(Map<String, TaskEngine> stageEngines) {
+    private ChainEngine(Map<String, TaskEngine> stageEngines, Stage<?, ?> entryStage) {
         this.stageEngines = stageEngines;
+        this.entryStage = entryStage;
         for (TaskEngine engine : stageEngines.values()) {
             if (engine instanceof EngineImpl impl) {
                 impl.setOutboxDeliveryListener((entry, target, submitted) -> {
@@ -117,6 +119,23 @@ public final class ChainEngine {
      * its engine and its (decorated) type, so no separate type argument —
      * and no ambiguity about which registration the caller meant.
      */
+    /**
+     * Start the chain from its head: the first stage declared on the
+     * builder is the entry stage, so only the input is needed. (Use the
+     * Stage overload to start from a mid-chain stage.) The input type is
+     * validated against the entry stage's input type.
+     */
+    @SuppressWarnings("unchecked")
+    public <I> ChainRef startChain(I input) {
+        Objects.requireNonNull(entryStage, "entryStage");
+        if (!entryStage.type().inputType().isInstance(input)) {
+            throw new IllegalArgumentException("chain entry input type mismatch: expected "
+                    + entryStage.type().inputType().getSimpleName() + " but got "
+                    + (input == null ? "null" : input.getClass().getSimpleName()));
+        }
+        return startChain((Stage<Object, Object>) entryStage, (Object) input);
+    }
+
     public <I, O> ChainRef startChain(Stage<I, O> stage, I input) {
         Objects.requireNonNull(stage, "stage");
         var registered = engineFor(stage.type());
@@ -233,6 +252,7 @@ public final class ChainEngine {
 
         private final Map<String, TaskEngine> stageEngines = new LinkedHashMap<>();
         private final List<EdgeBind> links = new ArrayList<>();
+        private Stage<?, ?> entryStage;
 
         /** Register the engine serving {@code type} (one stage = one type = one engine). */
         public Builder stage(TaskType<?, ?> type, TaskEngine engine) {
@@ -241,6 +261,9 @@ public final class ChainEngine {
             var prev = stageEngines.putIfAbsent(type.id(), engine);
             if (prev != null) {
                 throw new IllegalStateException("duplicate chain stage for type: " + type.id());
+            }
+            if (entryStage == null) {
+                entryStage = new Stage<>(engine, type, List.of());
             }
             return this;
         }
@@ -293,7 +316,7 @@ public final class ChainEngine {
                 }
                 source.bindOutboxTarget(link.toTypeId(), target);
             }
-            return new ChainEngine(Map.copyOf(stageEngines));
+            return new ChainEngine(Map.copyOf(stageEngines), entryStage);
         }
     }
 }
