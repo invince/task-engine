@@ -1,0 +1,111 @@
+package io.github.invince.taskengine.task.local;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.invince.taskengine.EngineManager;
+import io.github.invince.taskengine.TaskEngine;
+import io.github.invince.taskengine.api.EngineConfig;
+import io.github.invince.taskengine.api.HandlerRegistry;
+import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.chain.ChainEngine;
+import io.github.invince.taskengine.chain.ChainTypes;
+import io.github.invince.taskengine.model.SpawnMode;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Three-stage chain across three single-type engines:
+ * order --outbox--> notify --outbox--> audit. Continuation payloads are
+ * transformed by each link's mapper; delivery rides the source engine relay.
+ */
+class ChainEngineTest {
+    static final String ORDER_Q = "chain-order";
+    static final String NOTIFY_Q = "chain-notify";
+    static final String AUDIT_Q = "chain-audit";
+
+    private EngineManager manager;
+    private final List<String> auditReceived = new CopyOnWriteArrayList<>();
+
+    @AfterEach void tearDown() { if (manager != null) manager.close(); }
+
+    private EngineConfig config(String queue) {
+        return EngineConfig.builder()
+                .queue(queue)
+                .spawnMode(SpawnMode.LAZY)
+                .concurrency(2)
+                .outboxPollInterval(Duration.ofMillis(20))
+                .claimTimeout(Duration.ofMillis(100))
+                .joinPollInterval(Duration.ofMillis(10))
+                .build();
+    }
+
+    private TaskType<String, String> auditType = TaskType.of("chain.audit", String.class, String.class,
+            (in, ctx) -> { auditReceived.add(in); return "audited"; });
+
+    private void awaitTrue(String what, BooleanSupplier cond) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (cond.getAsBoolean()) return;
+            Thread.sleep(10);
+        }
+        throw new AssertionError("condition not met within 5s: " + what);
+    }
+
+    @Test
+    void threeStageChainContinuesAcrossEnginesViaOutbox() throws Exception {
+        var notifyPlain = TaskType.of("chain.notify", String.class, String.class,
+                (in, ctx) -> "noted:" + in);
+        var notifyChained = ChainTypes.continuesTo(notifyPlain, auditType, r -> r);
+
+        var orderPlain = TaskType.of("chain.order", String.class, String.class,
+                (in, ctx) -> "processed:" + in);
+        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain,
+                r -> "stage2:" + r);
+
+        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
+        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyChained));
+        var auditEngine = LocalTaskEngines.local(config(AUDIT_Q), HandlerRegistry.of(auditType));
+        orderEngine.bindOutboxTarget(notifyPlain.id(), notifyEngine);
+        notifyEngine.bindOutboxTarget(auditType.id(), auditEngine);
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, orderEngine)
+                .engine(NOTIFY_Q, notifyEngine)
+                .engine(AUDIT_Q, auditEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(notifyPlain, notifyEngine)
+                .stage(auditType, auditEngine)
+                .build();
+
+        var ref = chain.dispatch(orderPlain, "A1");
+        assertEquals("chain.order", ref.typeId());
+
+        awaitTrue("audit stage received chain output",
+                () -> auditReceived.equals(List.of("noted:stage2:processed:A1")));
+        assertEquals(List.of("noted:stage2:processed:A1"), auditReceived);
+    }
+
+    @Test
+    void duplicateStageRejectedAndUnknownTypeFails() {
+        var t = TaskType.of("chain.x", String.class, String.class, (in, ctx) -> in);
+        var e = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(t));
+        try {
+            var builder = ChainEngine.builder().stage(t, e);
+            assertThrows(IllegalStateException.class, () -> builder.stage(t, e));
+            var chain = builder.build();
+            var other = TaskType.of("chain.other", String.class, String.class, (in, ctx) -> in);
+            assertThrows(IllegalArgumentException.class, () -> chain.dispatch(other, "x"));
+        } finally {
+            e.close();
+        }
+    }
+}

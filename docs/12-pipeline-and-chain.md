@@ -4,6 +4,8 @@
 > What it solves is not "how data turns from A into B" (that is the business mapper's job), but
 > **after the previous stage's terminal state is persisted, who automatically dispatches the next stage, who owns the root join, and who is charged for a failure**.
 
+> **Implementation status**: a minimal subset has landed in core as `chain.ChainEngine` + `chain.ChainTypes.continuesTo` (stage→engine map for entry dispatch; continuation recorded via the outbox terminal hook and delivered by the source engine relay to the bound target engine). The full pipeline module below (Stage records, root-join ownership, failure attribution semantics) remains optional/future.
+
 ## 1. When to use it
 
 Suitable for:

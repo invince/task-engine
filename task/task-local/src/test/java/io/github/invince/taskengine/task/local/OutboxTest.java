@@ -61,6 +61,7 @@ class OutboxTest {
     private TaskEngine newTopology(TaskType<String, String> orderType) {
         var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderType));
         var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notify));
+        orderEngine.bindOutboxTarget(notify.id(), notifyEngine);
         manager = EngineManager.builder()
                 .engine(ORDER_Q, orderEngine)
                 .engine(NOTIFY_Q, notifyEngine)
@@ -81,7 +82,7 @@ class OutboxTest {
     @Test
     void handlerEnqueueIsDeliveredToNotifyEngine() throws Exception {
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
-            ctx.outbox().enqueue(NOTIFY_Q, notify, "order-done:" + in);
+            ctx.outbox().enqueue(notify, "order-done:" + in);
             return "ok";
         });
         var e = newTopology(order);
@@ -100,7 +101,7 @@ class OutboxTest {
     void successHookEnqueueIsDelivered() throws Exception {
         var hook = new TaskLifecycle() {
             @Override public void onSuccess(TaskContext ctx, Object result) {
-                ctx.outbox().enqueue(NOTIFY_Q, notify, "hook-success:" + ctx.taskId().value());
+                ctx.outbox().enqueue(notify, "hook-success:" + ctx.taskId().value());
             }
         };
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> "ok").withLifecycle(hook);
@@ -117,7 +118,7 @@ class OutboxTest {
     void failureHookEnqueueIsDeliveredOnDeadLetter() throws Exception {
         var hook = new TaskLifecycle() {
             @Override public void onFailure(TaskContext ctx, Throwable error) {
-                ctx.outbox().enqueue(NOTIFY_Q, notify, "hook-failure:" + ctx.typeId());
+                ctx.outbox().enqueue(notify, "hook-failure:" + ctx.typeId());
             }
         };
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
@@ -137,7 +138,7 @@ class OutboxTest {
     void retryAttemptOutboxIsDiscardedExactlyOnceAtTerminal() throws Exception {
         AtomicInteger attempts = new AtomicInteger();
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
-            ctx.outbox().enqueue(NOTIFY_Q, notify, "attempt-" + ctx.attempt());
+            ctx.outbox().enqueue(notify, "attempt-" + ctx.attempt());
             if (attempts.incrementAndGet() == 1) throw new RetryableTaskException("again");
             return "ok";
         }).withRetry(RetryPolicy.exponential(3, Duration.ofMillis(10)));
@@ -156,7 +157,7 @@ class OutboxTest {
     void dedicatedOutboxHookIsDelivered() throws Exception {
         var hook = new TaskLifecycle() {
             @Override public void onOutboxSuccess(TaskContext ctx, Object result) {
-                ctx.outbox().enqueue(NOTIFY_Q, notify, "dedicated-hook:" + result);
+                ctx.outbox().enqueue(notify, "dedicated-hook:" + result);
             }
         };
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> "ok").withLifecycle(hook);

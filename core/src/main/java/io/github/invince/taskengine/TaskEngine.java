@@ -41,6 +41,16 @@ public interface TaskEngine extends TaskDispatcher, AutoCloseable {
 
     void requestWorker(WorkerKind kind);
 
+    /**
+     * Bind the delivery target for one outbox type: notifications of this
+     * type enqueued by tasks on this engine are delivered to {@code target}
+     * instead of this engine. Assembly-time wiring; unbound types deliver
+     * to this engine itself.
+     */
+    default void bindOutboxTarget(String typeId, TaskEngine target) {
+        throw new UnsupportedOperationException("outbox target binding is not supported by this TaskEngine implementation");
+    }
+
     EngineStatus status();
 
     void stop();

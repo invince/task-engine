@@ -7,15 +7,11 @@ import java.util.Objects;
  * One pending notification persisted atomically with the source task's
  * terminal transition. The payload is pure data (same rule as Envelope);
  * entryId is the consumer-side idempotency key (at-least-once delivery).
+ * Delivery target is resolved by the source engine's per-type outbox
+ * binding (see EngineImpl.bindOutboxTarget), not carried by the entry.
  */
 public record OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
-                          String typeId, Object payload, Instant createdAt, String targetQueue) {
-
-    /** Same-engine delivery (targetQueue = null). */
-    public OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
-                       String typeId, Object payload, Instant createdAt) {
-        this(entryId, sourceTask, sourceFork, typeId, payload, createdAt, null);
-    }
+                          String typeId, Object payload, Instant createdAt) {
     public OutboxEntry {
         Objects.requireNonNull(entryId, "entryId");
         Objects.requireNonNull(sourceTask, "sourceTask");

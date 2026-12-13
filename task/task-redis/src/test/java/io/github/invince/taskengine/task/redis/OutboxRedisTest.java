@@ -79,7 +79,7 @@ class OutboxRedisTest {
             return "noted";
         });
         var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> {
-            ctx.outbox().enqueue(NOTIFY_Q, notify, "order-done:" + in);
+            ctx.outbox().enqueue(notify, "order-done:" + in);
             return "ok";
         });
 
@@ -119,6 +119,7 @@ class OutboxRedisTest {
         var notifyBe = new StandardEngineBackendFactory().of(notifyOps, new LocalWorkerBackendOps());
         var notifyEngine = TaskEngines.of(notifyBe, configFor(NOTIFY_Q), HandlerRegistry.of(notify), codec);
 
+        orderEngine.bindOutboxTarget(notify.id(), notifyEngine);
         manager = EngineManager.builder()
                 .engine(ORDER_Q, orderEngine)
                 .engine(NOTIFY_Q, notifyEngine)

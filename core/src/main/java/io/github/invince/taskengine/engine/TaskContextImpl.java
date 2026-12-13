@@ -58,13 +58,16 @@ final class TaskContextImpl implements TaskContext {
         return new Outbox() {
             @Override
             public <I, O> void enqueue(TaskType<I, O> type, I input) {
-                enqueue(null, type, input);
-            }
-
-            @Override
-            public <I, O> void enqueue(String targetQueue, TaskType<I, O> type, I input) {
+                // Fail fast at enqueue time when the delivery target is bound and
+                // the type is not registered there (or here, for same-engine delivery):
+                // a missing type must surface before the terminal commit, not after.
+                var target = engine.outboxTargetFor(type.id());
+                if (target instanceof EngineImpl targetImpl
+                        && !targetImpl.registry().typeIds().contains(type.id())) {
+                    throw new IllegalArgumentException("outbox type not registered on target engine: " + type.id());
+                }
                 outboxCollected.add(new OutboxEntry(
-                        UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now(), targetQueue));
+                        UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now()));
             }
         };
     }

@@ -1,0 +1,47 @@
+package io.github.invince.taskengine.chain;
+
+import io.github.invince.taskengine.api.TaskContext;
+import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.lifecycle.TaskLifecycle;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
+
+/**
+ * Helpers to turn a plain TaskType into a chain stage: the returned copy
+ * carries a terminal lifecycle hook that, on success, records the next
+ * stage as an outbox entry (mapped payload) in the same atomic terminal
+ * plan. The source engine's relay then delivers it to the engine bound for
+ * the next type (see TaskEngine.bindOutboxTarget) — after apply,
+ * at-least-once, entryId-deduplicated.
+ */
+public final class ChainTypes {
+    private ChainTypes() {}
+
+    /**
+     * Success continuation: when {@code type} succeeds, enqueue {@code nextType}
+     * on the engine registered as {@code targetQueue} with {@code mapper}
+     * applied to this stage's result. Failure paths are untouched (dead-letter);
+     * a failure branch can be added by composing further lifecycle hooks.
+     */
+    @SuppressWarnings("unchecked")
+    public static <I, O, N> TaskType<I, O> continuesTo(TaskType<I, O> type,
+                                                       TaskType<?, N> nextType,
+                                                       Function<? super O, ?> mapper) {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(nextType, "nextType");
+        Objects.requireNonNull(mapper, "mapper");
+        var hook = new TaskLifecycle() {
+            @Override
+            public void onOutboxSuccess(TaskContext ctx, Object result) {
+                Object nextInput = mapper.apply((O) result);
+                ctx.outbox().enqueue((TaskType<Object, N>) nextType, nextInput);
+            }
+        };
+        List<TaskLifecycle> hooks = new ArrayList<>(type.lifecycle());
+        hooks.add(hook);
+        return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
+                type.retryPolicy(), type.defaultTimeout(), hooks);
+    }
+}

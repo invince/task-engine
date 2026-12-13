@@ -4,6 +4,8 @@
 > 它解决的不是“数据怎么从 A 变到 B”（那是业务 mapper 的事），而是
 > **上一阶段终态落盘后，谁来自动派发下一阶段、根 join 归谁管、失败归谁算**。
 
+> **实现状态**：最小子集已落在 core 的 `chain.ChainEngine` + `chain.ChainTypes.continuesTo`（stage→engine 映射负责入口派发；续链经 outbox 终态钩子登记、源引擎 relay 投到绑定目标引擎）。下文完整 pipeline 模块（Stage 记录、root join 归属、失败归属语义）仍为可选/未来项。
+
 ## 1. 什么时候用
 
 适合：

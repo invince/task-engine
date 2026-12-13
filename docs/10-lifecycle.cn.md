@@ -204,7 +204,7 @@ public void onSuccess(TaskContext ctx, Object result) {
 - 专用收集钩子在 `TaskLifecycle` 上：`onOutboxSuccess` / `onOutboxFailure` 紧跟 `onSuccess` / `onFailure` 之后、终态 apply 之前运行——那是 enqueue 的可发现入口；handler 执行中也可直接调 `ctx.outbox()`。
 - 提交成功后由 relay 投递，至少一次；消费者用 `taskId` 幂等；
 - 同队列/同 slot 可以直接在终态脚本里 `XADD`，不额外引入外部 MQ。
-- 定向投递：`enqueue(targetQueue, type, payload)` 把目标引擎名随条目落账；源引擎 relay 经 `EngineManager`（按队列名注册）解析并投到目标引擎——通知类型独立成引擎/队列就走这条路。不带 targetQueue 时 relay 投到本引擎。
+- 定向投递：源引擎在装配时**绑定**目标（`engine.bindOutboxTarget(typeId, targetEngine)`）；relay 按条目的 type 查该绑定投递，无绑定则投本引擎。目标引擎未注册该 type 时在 enqueue 时同步报错、发生在终态提交之前——绝不在提交后静默丢弃。
 - 默认引擎恰服务一个 task type（构造时强制，见 `01`）：上面的 order 引擎与 notify 引擎是刻意分开的，槽位与优先级互不饿死。
 
 ```mermaid

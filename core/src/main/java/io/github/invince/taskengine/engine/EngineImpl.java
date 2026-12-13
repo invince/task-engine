@@ -56,11 +56,20 @@ public final class EngineImpl implements TaskEngine {
     private final String instanceId;
     private ScheduledExecutorService renewer;
     private ScheduledExecutorService outboxRelay;
-    private volatile java.util.function.Function<String, TaskEngine> outboxTargetResolver;
+    private final java.util.Map<String, TaskEngine> outboxTargets = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** Wired by EngineManager so relay can deliver entries to their target engine. */
-    public void setOutboxTargetResolver(java.util.function.Function<String, TaskEngine> resolver) {
-        this.outboxTargetResolver = resolver;
+    /**
+     * Bind the delivery target for one outbox type: entries of this type are
+     * delivered to {@code target} instead of this engine. Binding is an
+     * assembly-time decision, so a missing/wrong target fails at wiring time.
+     */
+    public void bindOutboxTarget(String typeId, TaskEngine target) {
+        outboxTargets.put(Objects.requireNonNull(typeId, "typeId"), Objects.requireNonNull(target, "target"));
+    }
+
+    TaskEngine outboxTargetFor(String typeId) {
+        var target = outboxTargets.get(typeId);
+        return target != null ? target : this;
     }
 
     public EngineImpl(EngineBackend backend, EngineConfig config, HandlerRegistry registry, Codec codec) {
@@ -235,26 +244,9 @@ public final class EngineImpl implements TaskEngine {
 
     @SuppressWarnings("unchecked")
     private void deliverOutboxEntry(OutboxEntry entry) {
-        // Resolve target engine: null targetQueue = this engine; otherwise the
-        // EngineManager-registered engine under that name.
-        TaskEngine target = this;
-        if (entry.targetQueue() != null) {
-            var resolver = outboxTargetResolver;
-            if (resolver == null) {
-                log.error("outbox entry has targetQueue={} but no target resolver wired, dropping entryId={}",
-                        entry.targetQueue(), entry.entryId());
-                backend.taskOps().markOutboxSent(List.of(entry.entryId()));
-                return;
-            }
-            try {
-                target = resolver.apply(entry.targetQueue());
-            } catch (RuntimeException unknown) {
-                log.error("outbox target engine not found queue={}, dropping entryId={}",
-                        entry.targetQueue(), entry.entryId());
-                backend.taskOps().markOutboxSent(List.of(entry.entryId()));
-                return;
-            }
-        }
+        // Delivery target: the engine bound for this type at assembly time,
+        // or this engine when no binding exists for the type.
+        TaskEngine target = outboxTargets.getOrDefault(entry.typeId(), this);
         if (!(target instanceof EngineImpl targetImpl)) {
             log.error("outbox target is not a standard engine, dropping entryId={}", entry.entryId());
             backend.taskOps().markOutboxSent(List.of(entry.entryId()));

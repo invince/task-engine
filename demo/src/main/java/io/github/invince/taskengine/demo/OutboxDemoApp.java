@@ -23,10 +23,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p>Two orders are submitted to the order engine (single type). The order
  * handler enqueues a notification targeting the notify engine via
- * {@code ctx.outbox().enqueue("demo-outbox-notify", NOTIFY, ...)}; the entry is
- * persisted atomically with the order task's terminal state, and the order
- * engine's relay resolves the notify engine and delivers it as a notification
- * task whose handler records the payload.
+ * {@code ctx.outbox().enqueue(NOTIFY, ...)} on the order engine, which is bound
+ * to the notify engine as its outbox target. The entry is persisted atomically
+ * with the order task's terminal state, and the order engine's relay delivers
+ * it to the bound notify engine as a notification task.
  *
  * <p>Expected output:
  * <pre>
@@ -54,7 +54,7 @@ public final class OutboxDemoApp {
                 (payload, ctx) -> {
                     // Business event happens here; record the notification as data.
                     // It is merged into this task's terminal plan and relay-delivered later.
-                    ctx.outbox().enqueue("demo-outbox-notify", notify, "order-completed:" + payload);
+                    ctx.outbox().enqueue(notify, "order-completed:" + payload);
                     return "processed:" + payload;
                 });
 
@@ -79,9 +79,12 @@ public final class OutboxDemoApp {
         List<String> orders = List.of("A1", "B1");
         // One engine per type: the order engine persists outbox entries, its relay
         // resolves the notify engine via the manager and submits there.
+        var orderEngine = LocalTaskEngines.local(orderConfig, HandlerRegistry.of(order));
+        var notifyEngine = LocalTaskEngines.local(notifyConfig, HandlerRegistry.of(notify));
+        orderEngine.bindOutboxTarget(notify.id(), notifyEngine);
         try (EngineManager manager = EngineManager.builder()
-                .engine("demo-outbox-order", LocalTaskEngines.local(orderConfig, HandlerRegistry.of(order)))
-                .engine("demo-outbox-notify", LocalTaskEngines.local(notifyConfig, HandlerRegistry.of(notify)))
+                .engine("demo-outbox-order", orderEngine)
+                .engine("demo-outbox-notify", notifyEngine)
                 .build()) {
             manager.startAll();
             TaskEngine engine = manager.engine("demo-outbox-order");
