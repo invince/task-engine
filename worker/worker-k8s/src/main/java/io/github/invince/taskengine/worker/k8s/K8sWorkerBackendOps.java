@@ -14,6 +14,7 @@ import io.fabric8.kubernetes.api.model.batch.v1.JobBuilder;
 import io.fabric8.kubernetes.api.model.batch.v1.JobSpecBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
+import io.fabric8.kubernetes.client.utils.KubernetesSerialization;
 import io.github.invince.taskengine.model.StopMode;
 import io.github.invince.taskengine.spi.WorkerBackendCapabilities;
 import io.github.invince.taskengine.spi.WorkerBackendOps;
@@ -147,36 +148,94 @@ public final class K8sWorkerBackendOps implements WorkerBackendOps {
         labels.put("app.kubernetes.io/managed-by", "task-engine");
         spec.labels().forEach((k, v) -> labels.put(k, sanitizeLabelValue(v)));
 
-        Container container = new ContainerBuilder()
-                .withName("worker")
-                .withImage(image)
-                .withCommand(command)
-                .withEnv(env)
-                .build();
-        PodSpec podSpec = new PodSpecBuilder()
-                .withRestartPolicy("Never")
+        // Optional custom PodTemplateSpec (v1-style, usually from a ConfigMap):
+        // it supplies the pod shape (resources/volumes/affinity/SA/extra
+        // containers/template env...); we overlay identity + labels + the
+        // resolved worker image/command above. Without it, the template is
+        // exactly the historical programmatic one.
+        PodTemplateSpec custom = customTemplate();
+        Container templateWorker = null;
+        List<Container> extraContainers = new ArrayList<>();
+        Map<String, String> mergedLabels = new LinkedHashMap<>();
+        Map<String, String> mergedAnnotations = new LinkedHashMap<>();
+        if (custom != null) {
+            if (custom.getMetadata() != null) {
+                if (custom.getMetadata().getLabels() != null) mergedLabels.putAll(custom.getMetadata().getLabels());
+                if (custom.getMetadata().getAnnotations() != null) mergedAnnotations.putAll(custom.getMetadata().getAnnotations());
+            }
+            if (custom.getSpec() != null && custom.getSpec().getContainers() != null) {
+                for (Container c : custom.getSpec().getContainers()) {
+                    if ("worker".equals(c.getName())) templateWorker = c; else extraContainers.add(c);
+                }
+            }
+        }
+        mergedLabels.putAll(labels);
+
+        ContainerBuilder workerBuilder = templateWorker != null ? new ContainerBuilder(templateWorker) : new ContainerBuilder();
+        workerBuilder.withName("worker").withImage(image);
+        if (command != null) workerBuilder.withCommand(command);
+        // Env precedence: template env (defaults) < config/spec env (ours, deduped by name, ours last).
+        Map<String, EnvVar> envByName = new LinkedHashMap<>();
+        if (templateWorker != null && templateWorker.getEnv() != null) {
+            templateWorker.getEnv().forEach(e -> envByName.put(e.getName(), e));
+        }
+        env.forEach(e -> envByName.put(e.getName(), e));
+        workerBuilder.withEnv(new ArrayList<>(envByName.values()));
+        List<Container> containers = new ArrayList<>();
+        containers.add(workerBuilder.build());
+        containers.addAll(extraContainers);
+
+        // PERMANENT: pod-level self-healing (OnFailure restarts the container
+        // in place; backoffLimit bounds Job-level pod failures). ONESHOT keeps
+        // Never/0 so a finished or crashed one-shot is never silently re-run.
+        boolean permanent = spec.kind() == WorkerKind.PERMANENT;
+        String restartPolicy = permanent ? "OnFailure" : "Never";
+        int backoffLimit = permanent ? config.permanentBackoffLimit() : 0;
+
+        PodSpecBuilder podSpecBuilder = custom != null && custom.getSpec() != null
+                ? new PodSpecBuilder(custom.getSpec()) : new PodSpecBuilder();
+        PodSpec podSpec = podSpecBuilder
+                .withRestartPolicy(restartPolicy)
                 .withTerminationGracePeriodSeconds(config.terminationGracePeriodSeconds())
-                .withContainers(container)
+                .withContainers(containers)
                 .build();
         PodTemplateSpec template = new PodTemplateSpecBuilder()
-                .withMetadata(new ObjectMetaBuilder().withLabels(labels).build())
+                .withMetadata(new ObjectMetaBuilder().withLabels(mergedLabels).withAnnotations(mergedAnnotations).build())
                 .withSpec(podSpec)
                 .build();
         ObjectMeta meta = new ObjectMetaBuilder()
                 .withName(jobName)
                 .withNamespace(config.namespace())
-                .withLabels(labels)
+                .withLabels(mergedLabels)
+                .withAnnotations(mergedAnnotations)
                 .build();
         return new JobBuilder()
                 .withMetadata(meta)
                 .withSpec(new JobSpecBuilder()
                         .withParallelism(1)
                         .withCompletions(1)
-                        .withBackoffLimit(0)
+                        .withBackoffLimit(backoffLimit)
                         .withTtlSecondsAfterFinished((int) Math.min(Integer.MAX_VALUE, config.jobTtlSecondsAfterFinished()))
                         .withTemplate(template)
                         .build())
                 .build();
+    }
+
+    private volatile boolean templateParsed;
+    private volatile PodTemplateSpec parsedTemplate;
+
+    private PodTemplateSpec customTemplate() {
+        String yaml = config.templateYaml();
+        if (yaml == null || yaml.isBlank()) return null;
+        if (!templateParsed) {
+            synchronized (this) {
+                if (!templateParsed) {
+                    parsedTemplate = new KubernetesSerialization().unmarshal(yaml, PodTemplateSpec.class);
+                    templateParsed = true;
+                }
+            }
+        }
+        return parsedTemplate;
     }
 
     private WorkerInfo toInfo(Job job) {
@@ -186,7 +245,12 @@ public final class K8sWorkerBackendOps implements WorkerBackendOps {
         WorkerKind kind = "oneshot".equals(labels.get("iw2-kind")) ? WorkerKind.ONESHOT : WorkerKind.PERMANENT;
         WorkerState state;
         var status = job.getStatus();
-        if (status != null && status.getActive() != null && status.getActive() > 0) {
+        boolean failed = status != null && status.getConditions() != null && status.getConditions().stream()
+                .anyMatch(c -> "Failed".equals(c.getType()) && "True".equals(c.getStatus()));
+        if (failed || (status != null && status.getFailed() != null && status.getFailed() > 0
+                && (status.getActive() == null || status.getActive() == 0))) {
+            state = WorkerState.LOST;
+        } else if (status != null && status.getActive() != null && status.getActive() > 0) {
             state = WorkerState.RUNNING;
         } else if (status != null && status.getSucceeded() != null && status.getSucceeded() > 0) {
             state = WorkerState.STOPPED;

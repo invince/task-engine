@@ -15,7 +15,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.HashSet;
+import io.github.invince.taskengine.model.WorkerState;
 
 /**
  * Per-engine control policy: demand evaluation, spawn/stop decisions, exit
@@ -38,6 +43,7 @@ final class WorkerSupervisor {
     private final CompletableFuture<Void> quiescence = new CompletableFuture<>();
     private volatile boolean retiring;
     private volatile boolean stopping;
+    private ScheduledExecutorService reconciler;
 
     WorkerSupervisor(EngineImpl engine, WorkerBackendOps workerOps) {
         this.engine = engine;
@@ -45,6 +51,7 @@ final class WorkerSupervisor {
     }
 
     void start() {
+        startReconciler();
         if (engine.config().spawnMode() == SpawnMode.EAGER) {
             synchronized (this) {
                 int target = engine.config().maxSlots() < 0 ? 0 : engine.config().maxSlots();
@@ -153,8 +160,57 @@ final class WorkerSupervisor {
         checkQuiescenceLocked();
     }
 
+    /**
+     * Periodic backend-truth reconciliation. Local workers report their own
+     * exit (onWorkerExit), but cluster workers (K8s Jobs) run in other
+     * processes: if such a worker dies, this supervisor's in-process slot
+     * table would otherwise keep the dead slot forever and never respawn.
+     * Every 5s, slots whose handle is absent from workerOps.list() (or in a
+     * terminal STOPPED/LOST state) are dropped and demand is re-evaluated.
+     */
+    private void startReconciler() {
+        reconciler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "taskengine-reconciler-" + engine.config().queue());
+            t.setDaemon(true);
+            return t;
+        });
+        reconciler.scheduleWithFixedDelay(this::reconcileSafely, 5, 5, TimeUnit.SECONDS);
+    }
+
+    private void reconcileSafely() {
+        try { reconcile(); } catch (Throwable t) { log.debug("worker reconcile failed queue={}", engine.config().queue(), t); }
+    }
+
+    synchronized void reconcile() {
+        if (retiring || stopping || slots.isEmpty()) return;
+        List<io.github.invince.taskengine.spi.WorkerInfo> live;
+        try {
+            live = workerOps.list(new io.github.invince.taskengine.spi.WorkerQuery(engine.config().queue(), null));
+        } catch (RuntimeException e) {
+            log.debug("worker list failed during reconcile queue={}", engine.config().queue(), e);
+            return;
+        }
+        Set<String> liveIds = new HashSet<>();
+        for (var info : live) {
+            if (info.state() != WorkerState.STOPPED && info.state() != WorkerState.LOST) liveIds.add(info.workerId());
+        }
+        boolean removed = false;
+        for (Slot slot : new ArrayList<>(slots.values())) {
+            if (slot.handle() == null) continue; // spawn in flight; next pass sees it
+            if (!liveIds.contains(slot.handle().id())) {
+                slots.remove(slot.consumerId());
+                stoppingConsumers.remove(slot.consumerId());
+                removed = true;
+                log.info("reconciled dead worker slot consumer={} handle={} queue={}",
+                        slot.consumerId(), slot.handle().id(), engine.config().queue());
+            }
+        }
+        if (removed) evaluateDemandLockedInternal();
+    }
+
     synchronized void stopAll(boolean abort) {
         stopping = true;
+        if (reconciler != null) reconciler.shutdownNow();
         List<WorkerHandle> handles = new ArrayList<>();
         for (Slot s : slots.values()) if (s.handle() != null) handles.add(s.handle());
         for (WorkerHandle h : handles) {

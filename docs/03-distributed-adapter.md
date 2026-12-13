@@ -459,3 +459,15 @@ XAUTOCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId>
 | Child fork and parent fork settle simultaneously | Parent is DONE only after the child link completes |
 | join after retention expiry | Returns EXPIRED, does not throw an undefined exception |
 | Concurrent submit/complete version conflict | One apply succeeds, the other retries after re-reading snapshot |
+
+## 14. K8s worker provisioning: custom template + PERMANENT self-healing
+
+`K8sWorkerBackendOps` builds each worker as a Job (one per worker unit, both kinds).
+
+**Custom template (v1 parity).** `K8sWorkerConfig.templateYaml` (builder: `.templateYaml(...)` or `.templateFromConfigMap(client, ns, cm, key)` — the v1-style ConfigMap self-load) supplies a base `PodTemplateSpec`. The backend overlays on top: `TASKENGINE_QUEUE/KIND/WORKER_ID` + config/spec env (template env kept as defaults, ours win by name), resolved worker image/command, and `iw2-*` labels (template labels/annotations kept, ours win). Everything else in the template passes through: resources, volumes, serviceAccountName, nodeSelector/affinity/tolerations, initContainers, and non-`worker` containers. Without a template the Job is exactly the historical programmatic one.
+
+**PERMANENT self-healing (1+2).**
+1. Pod level: PERMANENT Jobs use `restartPolicy: OnFailure` + `backoffLimit = K8sWorkerConfig.permanentBackoffLimit` (default 6), so a crashed container restarts in place and repeated pod failures are retried by the Job controller. ONESHOT stays `Never`/`0` — a finished or crashed one-shot is never silently re-run (at-least-once is the broker's job, not the Job's).
+2. Control plane: `WorkerSupervisor` runs a 5s reconcile loop against `workerOps.list()` — slots whose handle vanished or whose Job reports STOPPED/LOST (Failed condition or failed>0 with nothing active maps to `WorkerState.LOST` in `toInfo`) are dropped and demand is re-evaluated, so a worker that dies in another process (node loss, Job failure past backoffLimit) is respawned. The same loop is harmless for the local thread backend, whose `list()` already reflects thread liveness.
+
+Tests: `K8sTemplateAndRestartTest` (template merge precedence, per-kind restart policy/backoff, Failed→LOST) and `WorkerReconcileIntegrationTest` (vanishing cluster worker is reconciled and respawned).
