@@ -154,6 +154,7 @@ Fork<Loaded> fork = producer.fork(ForkOptions.defaults("batch-42"));
 | [docs/11-jdbc-adapter.md](docs/11-jdbc-adapter.md) | 数据库版适配器草案（下一版）：`JdbcTaskBackendOps`、表结构、事务原子性、限制 |
 | [docs/12-pipeline-and-chain.md](docs/12-pipeline-and-chain.md) | 可选 pipeline 模块：stage 链、异构/同类型 builder、原子 continuation、跨服务二期 |
 | [docs/13-high-concurrency.md](docs/13-high-concurrency.md) | 高并发：单 fork 锁、投影读、version/guard、Redis 负载、chunk 与压测门槛 |
+| [docs/14-integration-tests.md](docs/14-integration-tests.md) | 测试清单：已测 feature × 后端 × 用例与待补覆盖 |
 
 ## 7. 非目标
 

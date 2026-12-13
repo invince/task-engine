@@ -480,8 +480,17 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                           .append("end end\n");
                 }
             }
+            java.util.List<TaskRecord> cancelCandidates = List.of();
+            boolean hasCancel = plan.mutations().stream()
+                    .anyMatch(m -> m instanceof TransitionPlan.Mutation.CancelSubtree);
+            if (hasCancel) {
+                cancelCandidates = jedis.hgetAll(tasksKey(plan.fork())).entrySet().stream()
+                        .filter(e -> !e.getKey().startsWith("_idem:"))
+                        .map(e -> decodeTaskRecord(e.getKey(), e.getValue()))
+                        .toList();
+            }
             for (var mutation : plan.mutations()) {
-                appendMutationScript(script, args, plan, mutation, prevRecord, nowMs);
+                appendMutationScript(script, args, plan, mutation, prevRecord, nowMs, cancelCandidates);
             }
             script.append("""
                     local st = redis.call('HGET', KEYS[1], 'state')
@@ -535,7 +544,8 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     }
 
     private void appendMutationScript(StringBuilder script, List<String> args, TransitionPlan plan,
-                                      TransitionPlan.Mutation mutation, TaskRecord prevRecord, long nowMs) {
+                                      TransitionPlan.Mutation mutation, TaskRecord prevRecord, long nowMs,
+                                      java.util.List<TaskRecord> cancelCandidates) {
         if (mutation instanceof TransitionPlan.Mutation.CreateFork c) {
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("state", "OPEN"); fields.put("version", 0);
@@ -601,22 +611,27 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
             args.add(l.child().value());
             script.append("redis.call('SADD', KEYS[4], ARGV[").append(i).append("])\n");
         } else if (mutation instanceof TransitionPlan.Mutation.CancelSubtree) {
-            script.append("""
-                    for _tid, _raw in pairs(redis.call('HGETALL', KEYS[2])) do
-                      if string.sub(_tid, 1, 5) ~= '_idem' then
-                        local _r = cjson.decode(_raw)
-                        if _r.state == 'QUEUED' or _r.state == 'READY' then
-                          _r.state = 'CANCELLED'; _r.finishedAtMs = tonumber(ARGV[3]); _r.cancelRequested = 1
-                          redis.call('HSET', KEYS[2], _tid, cjson.encode(_r))
-                          redis.call('HINCRBY', KEYS[1], 'pending', -1)
-                          redis.call('HINCRBY', KEYS[1], 'cancelled', 1)
-                        elseif _r.state == 'RUNNING' then
-                          _r.cancelRequested = 1
-                          redis.call('HSET', KEYS[2], _tid, cjson.encode(_r))
-                        end
-                      end
-                    end
-                    """);
+            for (TaskRecord rec : cancelCandidates) {
+                if (rec.state() == TaskState.QUEUED || rec.state() == TaskState.READY) {
+                    TaskRecord updated = new TaskRecord(rec.taskId(), TaskState.CANCELLED, rec.attempt(),
+                            rec.sequence(), rec.typeId(), rec.idempotencyKey(), rec.error(), null, rec.owner(),
+                            rec.startedAt(), java.time.Instant.ofEpochMilli(nowMs), true);
+                    int i = args.size() + 1;
+                    args.add(rec.taskId().value());
+                    args.add(encodeTaskRecord(updated));
+                    script.append("redis.call('HSET', KEYS[2], ARGV[").append(i).append("], ARGV[").append(i + 1).append("])\n")
+                          .append("redis.call('HINCRBY', KEYS[1], 'pending', -1)\n")
+                          .append("redis.call('HINCRBY', KEYS[1], 'cancelled', 1)\n");
+                } else if (rec.state() == TaskState.RUNNING) {
+                    TaskRecord updated = new TaskRecord(rec.taskId(), TaskState.RUNNING, rec.attempt(),
+                            rec.sequence(), rec.typeId(), rec.idempotencyKey(), rec.error(), rec.visibleAt(),
+                            rec.owner(), rec.startedAt(), null, true);
+                    int i = args.size() + 1;
+                    args.add(rec.taskId().value());
+                    args.add(encodeTaskRecord(updated));
+                    script.append("redis.call('HSET', KEYS[2], ARGV[").append(i).append("], ARGV[").append(i + 1).append("])\n");
+                }
+            }
         }
     }
 
