@@ -388,7 +388,7 @@ class ChainEngineTest {
         var smsEngine = LocalTaskEngines.local(config("uni-sms"), HandlerRegistry.of(sms));
 
         var deliverDecorated = ChainTypes.stage(deliverPlain,
-                List.of(NextEdge.notify(smsEngine, sms, r -> "sms:" + r)));
+                NextEdge.notify(smsEngine, sms, r -> "sms:" + r));
         var deliverEngine = LocalTaskEngines.local(config("uni-deliver"), HandlerRegistry.of(deliverDecorated));
 
         var orderEdges = List.of(
