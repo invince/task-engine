@@ -1,6 +1,7 @@
 package io.github.invince.taskengine.task.redis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.api.EngineConfig;
@@ -39,6 +40,8 @@ class RedisEngineTest {
     @BeforeAll static void startRedis() { REDIS.start(); }
     @AfterAll static void stopRedis() { REDIS.stop(); }
 
+    private RedisTaskBackendOps lastOps;
+
     private TaskEngine newEngine(HandlerRegistry registry) {
         EngineConfig config = EngineConfig.builder()
                 .queue("orders")
@@ -61,6 +64,7 @@ class RedisEngineTest {
                         .waitReplicas(0)
                         .promotionInterval(Duration.ofMillis(50))
                         .build());
+        this.lastOps = ops;
         var backend = new StandardEngineBackendFactory().of(ops, new LocalWorkerBackendOps());
         return TaskEngines.of(backend, config, registry, codec);
     }
@@ -95,6 +99,45 @@ class RedisEngineTest {
             var joined = fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
             assertEquals(2, joined.results().get(0).attempts());
             assertEquals("ok", joined.results().get(0).value());
+        }
+    }
+    @Test
+    void snapshotProjectionReturnsOnlyRequestedTask() {
+        var dbl = TaskType.of("demo.double", Integer.class, Integer.class, (n, ctx) -> n * 2);
+        try (TaskEngine engine = newEngine(HandlerRegistry.of(dbl))) {
+            engine.start();
+            var fork = engine.fork(ForkOptions.defaults("proj"));
+            var ref1 = fork.submit(dbl, 1);
+            fork.submit(dbl, 2);
+            fork.seal();
+            fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
+            var projected = lastOps.snapshot(fork.id(),
+                    io.github.invince.taskengine.model.SnapshotProjection.task(ref1.taskId()));
+            assertEquals(1, projected.tasks().size());
+            assertEquals(ref1.taskId(), projected.tasks().keySet().iterator().next());
+            var full = lastOps.snapshot(fork.id());
+            assertEquals(2, full.tasks().size());
+        }
+    }
+
+    @Test
+    void fingerprintStoreIsMonotonicBySchema() {
+        String queue = "fp-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        var codec = JacksonCodec.cbor();
+        Map<String, Class<?>> types = Map.of("demo.double", Integer.class);
+        var ops = RedisTaskBackendOps.standalone(
+                new HostAndPort(REDIS.getHost(), REDIS.getMappedPort(6379)), codec, types, types,
+                RedisBackendConfig.builder(queue).waitReplicas(0).schedulerEnabled(false).build());
+        try {
+            assertTrue(ops.queueFingerprint().isEmpty());
+            assertTrue(ops.storeQueueFingerprint("v1:aaa", false));
+            assertEquals("v1:aaa", ops.queueFingerprint().orElseThrow());
+            assertEquals(false, ops.storeQueueFingerprint("v1:bbb", true), "same schema must not overwrite");
+            assertEquals("v1:aaa", ops.queueFingerprint().orElseThrow());
+            assertTrue(ops.storeQueueFingerprint("v2:ccc", true), "newer schema overwrites");
+            assertEquals("v2:ccc", ops.queueFingerprint().orElseThrow());
+        } finally {
+            ops.close();
         }
     }
 }

@@ -1,0 +1,60 @@
+package io.github.invince.taskengine.worker.local;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.invince.taskengine.model.StopMode;
+import io.github.invince.taskengine.model.WorkerKind;
+import io.github.invince.taskengine.spi.WorkerQuery;
+import io.github.invince.taskengine.model.WorkerState;
+import io.github.invince.taskengine.spi.WorkerSpec;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+
+class LocalWorkerBackendOpsTest {
+
+    private WorkerSpec spec(String idem) {
+        return new WorkerSpec("q1", WorkerKind.PERMANENT, 1, idem, Map.of(), Map.of());
+    }
+
+    @Test
+    void spawnIsIdempotentByKey() throws Exception {
+        var ops = new LocalWorkerBackendOps();
+        CountDownLatch never = new CountDownLatch(1);
+        Runnable body = () -> {
+            try { never.await(10, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        };
+        var h1 = ops.spawn(spec("k1"), body);
+        var h2 = ops.spawn(spec("k1"), body);
+        assertEquals(h1, h2);
+        assertEquals(1, ops.list(new WorkerQuery("q1", null)).size());
+        ops.stop(h1, StopMode.GRACEFUL);
+        never.countDown();
+        ops.close();
+    }
+
+    @Test
+    void stopInterruptsWorkerAndListDrains() throws Exception {
+        var ops = new LocalWorkerBackendOps();
+        CountDownLatch started = new CountDownLatch(1);
+        var h = ops.spawn(spec("k2"), () -> {
+            started.countDown();
+            try { Thread.sleep(60_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        assertTrue(started.await(5, TimeUnit.SECONDS));
+        assertEquals(1, ops.stats("q1").running());
+        assertEquals(WorkerState.RUNNING, ops.list(new WorkerQuery("q1", WorkerKind.PERMANENT)).get(0).state());
+        ops.stop(h, StopMode.ABORT);
+        long deadline = System.nanoTime() + DurationSeconds(5);
+        while (!ops.list(new WorkerQuery("q1", null)).isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(ops.list(new WorkerQuery("q1", null)).isEmpty());
+        ops.close();
+    }
+
+    private static long DurationSeconds(int s) { return java.time.Duration.ofSeconds(s).toNanos(); }
+}
