@@ -210,25 +210,26 @@ public void onSuccess(TaskContext ctx, Object result) {
 ```mermaid
 sequenceDiagram
     autonumber
-    participant H as "Handler / hook"
+    participant H as "Handler / lifecycle hook"
     participant C as "Context collector"
+    participant W as "Worker"
     participant L as "LedgerPolicy"
-    participant B as "Backend"
-    participant R as "Outbox relay"
-    participant N as "Notification task"
-    H->>C: ctx.outbox().enqueue(NOTIFY, payload)
-    Note over C: memory only, crash here loses entries, task redelivers
-    H->>L: Worker drains list into onSucceed / onFail
+    participant B as "Backend apply"
+    participant R as "Outbox relay thread"
+    participant T as "Target engine"
+    H->>C: ctx.outbox().enqueue(type, payload)
+    Note over C: per-attempt memory only, discarded on retry or cancel
+    W->>L: drainOutbox into onSucceed / onFail
     L->>L: plan = terminal SetTask + result + AppendOutbox entries
-    L->>B: apply plan as one atomic unit
-    Note over B: local same fork lock, Redis same Lua script with RPUSH
+    L->>B: apply plan atomically
+    Note over B: local fork lock, Redis same Lua script with RPUSH
     loop every outboxPollInterval, default 200ms
         R->>B: pollOutbox(16)
-        B-->>R: pending entries, oldest first
-        R->>N: submit notification fork, entryId idempotency key, seal
+        B-->>R: persisted entries
+        R->>T: resolve bound engine by typeId, fork submit, seal
         R->>B: markOutboxSent(entryId)
     end
-    N->>N: handler runs with payload and tags, dedupe on entryId
+    T->>T: workers claim and execute the notification task
 ```
 
 What happens after an entry lands in the list:

@@ -210,25 +210,26 @@ public void onSuccess(TaskContext ctx, Object result) {
 ```mermaid
 sequenceDiagram
     autonumber
-    participant H as "Handler / 钩子"
+    participant H as "Handler / 生命周期钩子"
     participant C as "Context 收集器"
+    participant W as "Worker"
     participant L as "LedgerPolicy"
-    participant B as "后端"
-    participant R as "Outbox relay"
-    participant N as "通知任务"
-    H->>C: ctx.outbox().enqueue(NOTIFY, payload)
-    Note over C: 只在内存, 此处崩溃条目丢失, 任务会重投
-    H->>L: Worker 把 list drain 进 onSucceed / onFail
+    participant B as "后端 apply"
+    participant R as "Outbox relay 线程"
+    participant T as "目标引擎"
+    H->>C: ctx.outbox().enqueue(type, payload)
+    Note over C: 每次尝试私有内存, 重试或取消即丢弃
+    W->>L: drainOutbox 并入 onSucceed / onFail
     L->>L: plan = 终态 SetTask + 结果 + AppendOutbox 条目
-    L->>B: apply 整批作为一个原子单元
-    Note over B: 本地同一 fork 锁, Redis 同一段 Lua 内 RPUSH
+    L->>B: 原子 apply 整份 plan
+    Note over B: 本地 fork 锁, Redis 同一段 Lua 内 RPUSH
     loop 每 outboxPollInterval, 默认 200ms
         R->>B: pollOutbox(16)
-        B-->>R: pending 条目, 最旧优先
-        R->>N: 提交通知 fork, entryId 作幂等键, seal
+        B-->>R: 已持久化的条目
+        R->>T: 按 typeId 查绑定引擎, fork 提交并 seal
         R->>B: markOutboxSent(entryId)
     end
-    N->>N: handler 拿 payload 和 tags 执行, 按 entryId 去重
+    T->>T: worker claim 并执行通知任务
 ```
 
 条目进入 list 之后的处理链：
