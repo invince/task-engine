@@ -35,6 +35,7 @@ import io.github.invince.taskengine.spi.EncodedResult;
 import io.github.invince.taskengine.model.ForkSnapshot;
 import io.github.invince.taskengine.api.OutboxDeliveryListener;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -143,11 +144,17 @@ public final class EngineImpl implements TaskEngine {
     public boolean hasType(String typeId) { return registry.typeIds().contains(typeId); }
 
     @Override
-    public java.util.Optional<TaskType<?, ?>> findType(String typeId) {
+    public Optional<TaskType<?, ?>> soleType() {
+        var ids = registry.typeIds();
+        return ids.size() == 1 ? findType(ids.get(0)) : Optional.empty();
+    }
+
+    @Override
+    public Optional<TaskType<?, ?>> findType(String typeId) {
         try {
-            return java.util.Optional.of(registry().get(typeId));
+            return Optional.of(registry().get(typeId));
         } catch (RuntimeException unknown) {
-            return java.util.Optional.empty();
+            return Optional.empty();
         }
     }
     Codec codec() { return codec; }

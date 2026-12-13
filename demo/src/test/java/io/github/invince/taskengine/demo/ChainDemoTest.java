@@ -36,10 +36,11 @@ class ChainDemoTest {
     void multiNextMainPlusNotify() {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         int sum = ChainDemoApp.runMultiNext(new PrintStream(buffer, true, StandardCharsets.UTF_8));
-        assertEquals(1310, sum);
+        assertEquals(2300, sum);
         String out = buffer.toString(StandardCharsets.UTF_8);
-        assertTrue(out.contains("stage2=[100, 200]"), out);
-        assertTrue(out.contains("stage3=[1010] sum=1310"), out);
+        assertTrue(out.contains("branchA-e2=[100, 200]"), out);
+        assertTrue(out.contains("branchA-e4=[1100, 1200]"), out);
+        assertTrue(out.contains("branchB-e3=[110]"), out);
     }
 
     @Test

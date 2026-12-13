@@ -195,6 +195,11 @@ public final class ChainedEngine implements TaskEngine {
     }
 
     @Override
+    public Optional<TaskType<?, ?>> soleType() {
+        return Optional.of(entryStage.type());
+    }
+
+    @Override
     public boolean hasType(String typeId) {
         return stageEngines.containsKey(typeId);
     }
@@ -777,16 +782,27 @@ public final class ChainedEngine implements TaskEngine {
             }
             Map<String, TaskEngine> engines = new LinkedHashMap<>();
             Map<String, TaskType<?, ?>> decoratedByType = new LinkedHashMap<>();
+            var owned = new ArrayList<TaskEngine>();
             for (Decl d : decls) {
                 var plain = d.entry().type();
+                if (d.entry().engine() != null) {
+                    // Pre-built engine (plain or nested ChainedEngine): used as-is.
+                    // Its type must already carry any outgoing hooks (pre-decorated
+                    // before creation); the builder only binds incoming edges to it.
+                    decoratedByType.put(plain.id(), plain);
+                    engines.put(plain.id(), d.entry().engine());
+                    continue;
+                }
                 var extra = hooksByType.getOrDefault(plain.id(), List.of());
                 TaskType<?, ?> decorated = extra.isEmpty() ? plain
                         : (TaskType<?, ?>) new TaskType(plain.id(), plain.inputType(), plain.resultType(),
                                 plain.handler(), plain.retryPolicy(), plain.defaultTimeout(),
                                 concatHooks(plain.lifecycle(), extra));
                 decoratedByType.put(plain.id(), decorated);
-                var registry = io.github.invince.taskengine.api.HandlerRegistry.of(decorated);
-                engines.put(plain.id(), engineFactory.create(d.entry().config(), registry));
+                var registry = HandlerRegistry.of(decorated);
+                var created = engineFactory.create(d.entry().config(), registry);
+                engines.put(plain.id(), created);
+                owned.add(created);
             }
             for (Decl d : decls) {
                 for (String parentTypeId : d.parentTypeIds()) {
@@ -796,7 +812,7 @@ public final class ChainedEngine implements TaskEngine {
             var rootDecl = decls.get(0);
             var entry = new Stage<>(engines.get(rootDecl.entry().type().id()),
                     decoratedByType.get(rootDecl.entry().type().id()), List.of());
-            return new ChainedEngine(Map.copyOf(engines), entry, List.copyOf(engines.values()));
+            return new ChainedEngine(Map.copyOf(engines), entry, List.copyOf(owned));
         }
 
         private static java.util.List<TaskLifecycle> concatHooks(

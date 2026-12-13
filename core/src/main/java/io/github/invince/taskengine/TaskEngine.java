@@ -20,6 +20,11 @@ import java.util.Optional;
 public interface TaskEngine extends TaskDispatcher, AutoCloseable {
     <R> Fork<R> fork(ForkOptions options);
 
+    /** The engine's sole registered type, when it serves exactly one (facades: the entry stage's type). */
+    default Optional<TaskType<?, ?>> soleType() {
+        return Optional.empty();
+    }
+
     /** Whether this engine serves the given type (facades delegate to their stages). */
     default boolean hasType(String typeId) {
         return false;

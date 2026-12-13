@@ -35,10 +35,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * and a leaf side branch engine3 (+100) receiving the same 10 -> 110.
  * Only the engine2 branch continues deeper; engine3 is a leaf.
  *
- * <p>Scenario 3 — parallel next layer (two engines):
- * 5 -[engine1 x2]-> 10; layer entry A expands [10, 20] to engine2
- * (x10 -&gt; [100, 200]); entry B expands [10] to engine3 (+1000 -&gt; [1010]);
- * the demo sums both layer results (1310).
+ * <p>Scenario 3 — parallel next layer, one branch a sub-chain:
+ * 5 -[engine1 x2]-> 10; branch A (sub-chain) expands [10, 20] into
+ * engine2 (x10 -&gt; [100, 200]) then engine4 (+1000 -&gt; [1100, 1200]);
+ * branch B expands [10] to leaf engine3 (+100 -&gt; [110]).
  */
 public final class ChainDemoApp {
 
@@ -47,7 +47,7 @@ public final class ChainDemoApp {
         int r2 = runExpandingSingleNext(System.out);
         int r3 = runMultiNext(System.out);
         int r4 = runNestedChain(System.out);
-        if (r1 != 11 || r2 != 300 || r3 != 1310 || r4 != 1100) System.exit(1);
+        if (r1 != 11 || r2 != 300 || r3 != 2300 || r4 != 1100) System.exit(1);
     }
 
     private static EngineConfig config(String queue) {
@@ -121,36 +121,56 @@ public final class ChainDemoApp {
 
     /** Scenario 3: 5 -> 10 -> parallel layer: engine2 gets [10, 20] (x10), engine3 gets [10] (+1000); returns combined sum (1310). */
     static int runMultiNext(PrintStream out) {
-        var stage1 = doubler("chain.s3.double");
-        var stage2 = TaskType.of("chain.s3.x10", Integer.class, Integer.class, (n, ctx) -> n * 10);
-        var stage3 = TaskType.of("chain.s3.plus1000", Integer.class, Integer.class, (n, ctx) -> n + 1000);
+        List<Integer> e4Received = new CopyOnWriteArrayList<>();
 
-        var chained = ChainedEngine.builder()
+        var e4Type = TaskType.of("chain.s3.e4", Integer.class, Integer.class,
+                (n, ctx) -> { e4Received.add(n); return n + 1000; });
+        var e2Type = TaskType.of("chain.s3.e2", Integer.class, Integer.class, (n, ctx) -> n * 10);
+        // branch A: a sub-chain (e2 -> e4) serving as one parallel next engine
+        var child = ChainedEngine.builder()
                 .engineFactory(LocalTaskEngines::local)
-                .stage(config("chain-s3-e1"), stage1)
-                .stage(List.of(
-                        new LayerEntry<>(config("chain-s3-e2"), stage2, r -> List.of(r, (Integer) r * 2)),
-                        new LayerEntry<>(config("chain-s3-e3"), stage3, r -> List.of(r))))
+                .stage(config("chain-s3-e2"), e2Type)
+                .stage(config("chain-s3-e4"), e4Type, r -> r)
                 .build();
+        child.startAll();
 
-        try (chained) {
-            chained.startAll();
-            var started = chained.start(5);
-            var joined = started.join(Duration.ofSeconds(10));
-            int stage1Out = (Integer) joined.stages().get(0).results().get(0);
-            var stage2Out = joined.stages().stream()
-                    .filter(s -> s.queue().equals("chain-s3-e2"))
-                    .flatMap(s -> s.results().stream())
-                    .map(v -> (Integer) v).sorted().toList();
-            var stage3Out = joined.stages().stream()
-                    .filter(s -> s.queue().equals("chain-s3-e3"))
-                    .flatMap(s -> s.results().stream())
-                    .map(v -> (Integer) v).sorted().toList();
-            int sum = stage2Out.stream().mapToInt(Integer::intValue).sum()
-                    + stage3Out.stream().mapToInt(Integer::intValue).sum();
-            out.println("s3: 5 -> stage1=" + stage1Out + " stage2=" + stage2Out
-                    + " stage3=" + stage3Out + " sum=" + sum);
-            return sum;
+        try (child) {
+            var e3Type = TaskType.of("chain.s3.e3", Integer.class, Integer.class, (n, ctx) -> n + 100);
+            var e1 = doubler("chain.s3.e1");
+            var e3Engine = LocalTaskEngines.local(config("chain-s3-e3"), HandlerRegistry.of(e3Type));
+
+            try (e3Engine) {
+                // parallel layer: branch A is the pre-built sub-chain, branch B a pre-built leaf engine;
+                // both entries carry only their incoming mapper (type derived from the engine)
+                var chained = ChainedEngine.builder()
+                        .engineFactory(LocalTaskEngines::local)
+                        .stage(config("chain-s3-e1"), e1)
+                        .stage(List.of(
+                                LayerEntry.prebuilt(child, r -> List.of(r, (Integer) r * 2)),
+                                LayerEntry.prebuilt(e3Engine, r -> List.of(r))))
+                        .build();
+
+                try (chained) {
+                    chained.startAll();
+                    var started = chained.start(5);
+                    var joined = started.join(Duration.ofSeconds(10));
+                    int stage1Out = (Integer) joined.stages().get(0).results().get(0);
+                    var branchA = joined.stages().stream()
+                            .filter(s -> s.queue().equals("chain-s3-e2"))
+                            .flatMap(s -> s.results().stream())
+                            .map(v -> (Integer) v).sorted().toList();
+                    var branchB = joined.stages().stream()
+                            .filter(s -> s.queue().equals("chain-s3-e3"))
+                            .flatMap(s -> s.results().stream())
+                            .map(v -> (Integer) v).sorted().toList();
+                    var e4Sorted = e4Received.stream().sorted().toList();
+                    var e4Out = e4Sorted.stream().map(n -> n + 1000).toList();
+                    int sum = e4Out.stream().mapToInt(Integer::intValue).sum();
+                    out.println("s3: 5 -> stage1=" + stage1Out + " branchA-e2=" + branchA
+                            + " branchA-e4=" + e4Out + " branchB-e3=" + branchB);
+                    return sum;
+                }
+            }
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
