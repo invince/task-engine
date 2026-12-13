@@ -5,7 +5,9 @@ import io.github.invince.taskengine.api.Fork;
 import io.github.invince.taskengine.api.ForkOptions;
 import io.github.invince.taskengine.api.TaskOptions;
 import io.github.invince.taskengine.api.TaskRef;
+import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.engine.EngineImpl;
 import io.github.invince.taskengine.model.ForkId;
 import io.github.invince.taskengine.model.ForkState;
@@ -34,7 +36,7 @@ import java.util.function.Function;
  * then cancels recorded stage forks in order. The execution registry is
  * in-JVM: join/cancel work for chains driven from this process.
  */
-public final class ChainedEngine {
+public final class ChainedEngine implements AutoCloseable {
 
     /** One settled stage fork inside a join result. */
     public record StageOutcome(String queue, ForkId forkId, ForkState state,
@@ -49,9 +51,17 @@ public final class ChainedEngine {
     private final Stage<?, ?> entryStage;
     private final Map<String, List<StageFork>> chains = new ConcurrentHashMap<>();
 
-    ChainedEngine(Map<String, TaskEngine> stageEngines, Stage<?, ?> entryStage) {
+    private final List<TaskEngine> ownedEngines;
+
+    private ChainedEngine(Map<String, TaskEngine> stageEngines, Stage<?, ?> entryStage) {
+        this(stageEngines, entryStage, List.of());
+    }
+
+    private ChainedEngine(Map<String, TaskEngine> stageEngines, Stage<?, ?> entryStage,
+                          List<TaskEngine> ownedEngines) {
         this.stageEngines = stageEngines;
         this.entryStage = entryStage;
+        this.ownedEngines = ownedEngines;
         for (TaskEngine engine : stageEngines.values()) {
             if (engine instanceof EngineImpl impl) {
                 impl.setOutboxDeliveryListener((entry, target, submitted) -> {
@@ -243,6 +253,24 @@ public final class ChainedEngine {
         return true;
     }
 
+    /** Stage engines by type id (only engines created via the decl path are owned/closable). */
+    public Map<String, TaskEngine> engines() {
+        return stageEngines;
+    }
+
+    /** Start all stage engines (deduplicated by identity). */
+    public void startAll() {
+        stageEngines.values().stream().distinct().forEach(TaskEngine::start);
+    }
+
+    /** Close engines created by the integrated decl path; pre-built engines stay caller-owned. */
+    @Override
+    public void close() {
+        for (int i = ownedEngines.size() - 1; i >= 0; i--) {
+            try { ownedEngines.get(i).close(); } catch (RuntimeException ignored) {}
+        }
+    }
+
     public static final class Builder {
         private record EdgeBind(String fromTypeId, String toTypeId, TaskEngine target) {}
 
@@ -294,7 +322,92 @@ public final class ChainedEngine {
             return this;
         }
 
+        // ---- integrated decl assembly (builder decorates + creates engines) ----
+
+        private record Decl(StageDecl<?, ?> decl, String parentTypeId) {}
+
+        private EngineFactory engineFactory;
+        private final List<Decl> decls = new ArrayList<>();
+        private String lastSingleTypeId;
+        private boolean lastWasParallel;
+
+        /** Factory used to create stage engines from decl configs (required for the decl path). */
+        public Builder engineFactory(EngineFactory factory) {
+            this.engineFactory = Objects.requireNonNull(factory, "factory");
+            return this;
+        }
+
+        /**
+         * Declare a stage by config+plain type. First declaration is the root
+         * (no incoming mapper); later declarations continue sequentially from
+         * the previous single stage and must carry an incoming mapper.
+         */
+        public Builder stage(StageDecl<?, ?> decl) {
+            Objects.requireNonNull(decl, "decl");
+            if (decls.isEmpty()) {
+                if (decl.fromPrevious() != null) {
+                    throw new IllegalStateException("first stage declaration must be the root (no incoming mapper)");
+                }
+                decls.add(new Decl(decl, null));
+                lastSingleTypeId = decl.type().id();
+                lastWasParallel = false;
+            } else {
+                if (lastWasParallel) {
+                    throw new IllegalStateException("previous layer is parallel; use then(parent, child) to continue from a specific stage");
+                }
+                if (decl.fromPrevious() == null) {
+                    throw new IllegalStateException("non-root stage declaration needs an incoming mapper (fromPrevious)");
+                }
+                decls.add(new Decl(decl, lastSingleTypeId));
+                lastSingleTypeId = decl.type().id();
+            }
+            return this;
+        }
+
+        /**
+         * Attach parallel child stages to the most recent single stage:
+         * each child carries its own incoming mapper from that parent.
+         */
+        public Builder and(StageDecl<?, ?>... children) {
+            Objects.requireNonNull(children, "children");
+            if (decls.isEmpty() || lastWasParallel) {
+                throw new IllegalStateException("and() requires a preceding single stage");
+            }
+            if (children.length == 0) {
+                throw new IllegalStateException("and() needs at least one child stage");
+            }
+            for (StageDecl<?, ?> child : children) {
+                Objects.requireNonNull(child, "child");
+                if (child.fromPrevious() == null) {
+                    throw new IllegalStateException("parallel child stage needs an incoming mapper (fromPrevious)");
+                }
+                decls.add(new Decl(child, lastSingleTypeId));
+            }
+            lastSingleTypeId = null;
+            lastWasParallel = true;
+            return this;
+        }
+
+        /** Attach {@code child} explicitly after {@code parent} (e.g. continuation from one branch). */
+        public Builder then(StageDecl<?, ?> parent, StageDecl<?, ?> child) {
+            Objects.requireNonNull(parent, "parent");
+            Objects.requireNonNull(child, "child");
+            if (decls.stream().noneMatch(d -> d.decl().type().id().equals(parent.type().id()))) {
+                throw new IllegalStateException("then() parent stage not declared: " + parent.type().id());
+            }
+            if (child.fromPrevious() == null) {
+                throw new IllegalStateException("child stage declaration needs an incoming mapper (fromPrevious)");
+            }
+            decls.add(new Decl(child, parent.type().id()));
+            lastSingleTypeId = child.type().id();
+            lastWasParallel = false;
+            return this;
+        }
+
         public ChainedEngine build() {
+            if (!decls.isEmpty()) {
+                return buildFromDecls();
+            }
             if (stageEngines.isEmpty()) {
                 throw new IllegalStateException("chain needs at least one stage");
             }
@@ -314,5 +427,56 @@ public final class ChainedEngine {
             }
             return new ChainedEngine(Map.copyOf(stageEngines), entryStage);
         }
+        private ChainedEngine buildFromDecls() {
+            if (engineFactory == null) {
+                throw new IllegalStateException("decl assembly needs engineFactory(...)");
+            }
+            if (!stageEngines.isEmpty()) {
+                throw new IllegalStateException("cannot mix decl assembly with pre-built stage engines");
+            }
+            var seen = new java.util.HashSet<String>();
+            for (Decl d : decls) {
+                if (!seen.add(d.decl().type().id())) {
+                    throw new IllegalStateException("duplicate stage declaration for type: " + d.decl().type().id());
+                }
+            }
+            java.util.Map<String, java.util.List<TaskLifecycle>> hooksByType = new java.util.LinkedHashMap<>();
+            for (Decl d : decls) {
+                if (d.parentTypeId() != null) {
+                    hooksByType.computeIfAbsent(d.parentTypeId(), k -> new ArrayList<>())
+                            .add(ChainTypes.continuationHook(d.decl().type(), d.decl().fromPrevious()));
+                }
+            }
+            Map<String, TaskEngine> engines = new LinkedHashMap<>();
+            Map<String, TaskType<?, ?>> decoratedByType = new LinkedHashMap<>();
+            for (Decl d : decls) {
+                var plain = d.decl().type();
+                var extra = hooksByType.getOrDefault(plain.id(), List.of());
+                TaskType<?, ?> decorated = extra.isEmpty() ? plain
+                        : (TaskType<?, ?>) new TaskType(plain.id(), plain.inputType(), plain.resultType(),
+                                plain.handler(), plain.retryPolicy(), plain.defaultTimeout(),
+                                concatHooks(plain.lifecycle(), extra));
+                decoratedByType.put(plain.id(), decorated);
+                var registry = HandlerRegistry.of(decorated);
+                engines.put(plain.id(), engineFactory.create(d.decl().config(), registry));
+            }
+            for (Decl d : decls) {
+                if (d.parentTypeId() != null) {
+                    engines.get(d.parentTypeId()).bindOutboxTarget(d.decl().type().id(), engines.get(d.decl().type().id()));
+                }
+            }
+            var rootDecl = decls.get(0);
+            var entry = new Stage<>(engines.get(rootDecl.decl().type().id()),
+                    decoratedByType.get(rootDecl.decl().type().id()), List.of());
+            return new ChainedEngine(Map.copyOf(engines), entry, List.copyOf(engines.values()));
+        }
+
+        private static java.util.List<TaskLifecycle> concatHooks(
+                java.util.List<TaskLifecycle> base, java.util.List<TaskLifecycle> extra) {
+            var all = new ArrayList<>(base);
+            all.addAll(extra);
+            return all;
+        }
+
     }
 }

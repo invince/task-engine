@@ -140,24 +140,30 @@ public final class ChainTypes {
         Objects.requireNonNull(edges, "edges");
         List<TaskLifecycle> hooks = new ArrayList<>(type.lifecycle());
         for (NextEdge edge : edges) {
-            hooks.add(new TaskLifecycle() {
-                @Override
-                public void onOutboxSuccess(TaskContext ctx, Object result) {
-                    Object mapped = edge.mapper().apply(result);
-                    if (mapped instanceof Iterable<?> inputs) {
-                        for (Object input : inputs) {
-                            if (input != null) {
-                                ctx.outbox().enqueue((TaskType<Object, Object>) edge.nextType(), input);
-                            }
-                        }
-                    } else if (mapped != null) {
-                        ctx.outbox().enqueue((TaskType<Object, Object>) edge.nextType(), mapped);
-                    }
-                }
-            });
+            hooks.add(continuationHook(edge.nextType(), edge.mapper()));
         }
         var decorated = new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
                 type.retryPolicy(), type.defaultTimeout(), hooks);
         return new Staged<>(decorated, edges);
+    }
+
+    /** Terminal hook recording one continuation entry per mapped input. */
+    @SuppressWarnings("unchecked")
+    static TaskLifecycle continuationHook(TaskType<?, ?> nextType, Function<Object, ?> mapper) {
+        return new TaskLifecycle() {
+            @Override
+            public void onOutboxSuccess(TaskContext ctx, Object result) {
+                Object mapped = mapper.apply(result);
+                if (mapped instanceof Iterable<?> inputs) {
+                    for (Object input : inputs) {
+                        if (input != null) {
+                            ctx.outbox().enqueue((TaskType<Object, Object>) nextType, input);
+                        }
+                    }
+                } else if (mapped != null) {
+                    ctx.outbox().enqueue((TaskType<Object, Object>) nextType, mapped);
+                }
+            }
+        };
     }
 }

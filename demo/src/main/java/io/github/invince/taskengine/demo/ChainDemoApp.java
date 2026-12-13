@@ -9,6 +9,7 @@ import io.github.invince.taskengine.chain.ChainedEngine;
 import io.github.invince.taskengine.chain.ChainTypes;
 import io.github.invince.taskengine.chain.NextEdge;
 import io.github.invince.taskengine.chain.Stage;
+import io.github.invince.taskengine.chain.StageDecl;
 import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.model.SpawnMode;
 import io.github.invince.taskengine.task.local.LocalTaskEngines;
@@ -126,25 +127,19 @@ public final class ChainDemoApp {
         var stage2 = TaskType.of("chain.s3.x10", Integer.class, Integer.class, (n, ctx) -> n * 10);
         var stage3 = TaskType.of("chain.s3.plus1000", Integer.class, Integer.class, (n, ctx) -> n + 1000);
 
-        var engine2 = LocalTaskEngines.local(config("chain-s3-e2"), HandlerRegistry.of(stage2));
-        var engine3 = LocalTaskEngines.local(config("chain-s3-e3"), HandlerRegistry.of(stage3));
-        var mainEdge = NextEdge.main(engine2, stage2, r -> List.of(r, (Integer) r * 2));
-        var secondEdge = NextEdge.main(engine3, stage3, r -> List.of(r));
-        var staged = ChainTypes.stage(stage1Plain, List.of(mainEdge, secondEdge));
-        var engine1 = LocalTaskEngines.local(config("chain-s3-e1"), HandlerRegistry.of(staged.type()));
+        // Integrated assembly: the builder decorates types, creates the stage
+        // engines via the factory, and binds the edges — no manual engine
+        // pre-creation or target binding. and() declares the parallel
+        // second layer (both stages continue from engine1's result).
+        var chained = ChainedEngine.builder()
+                .engineFactory(LocalTaskEngines::local)
+                .stage(StageDecl.root(config("chain-s3-e1"), stage1Plain))
+                .and(StageDecl.child(config("chain-s3-e2"), stage2, r -> List.of(r, (Integer) r * 2)),
+                     StageDecl.child(config("chain-s3-e3"), stage3, r -> List.of(r)))
+                .build();
 
-        try (EngineManager manager = EngineManager.builder()
-                .engine("chain-s3-e1", engine1)
-                .engine("chain-s3-e2", engine2)
-                .engine("chain-s3-e3", engine3)
-                .build()) {
-            manager.startAll();
-            var stage1Decl = staged.toStage(engine1);
-            var chained = ChainedEngine.builder()
-                    .stage(stage1Decl)
-                    .stage(new Stage<>(engine2, stage2))
-                    .stage(new Stage<>(engine3, stage3))
-                    .build();
+        try (chained) {
+            chained.startAll();
             var started = chained.start(5);
             var joined = started.join(Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
@@ -161,6 +156,8 @@ public final class ChainDemoApp {
             out.println("s3: 5 -> stage1=" + stage1Out + " stage2=" + stage2Out
                     + " stage3=" + stage3Out + " sum=" + sum);
             return sum;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 }
