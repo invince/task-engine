@@ -1,4 +1,4 @@
-package io.github.invince.taskengine.demo;
+package io.github.invince.taskengine.conformance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -34,7 +34,7 @@ import redis.clients.jedis.HostAndPort;
  * RoutedEngine integration: big inputs go to a Redis-backed engine, the rest
  * fall back to a local engine. Also covers the TaskDispatcher contract and
  * RouteDecision persistence through the Redis envelope/task-record codec.
- * Registry: docs/14-integration-tests.md (IT-06).
+ * Registry: conformance/14-integration-tests.md (IT-06).
  */
 class RoutedIntegrationTest {
 

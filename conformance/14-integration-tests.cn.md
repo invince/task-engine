@@ -8,7 +8,7 @@
 ```bash
 mvn test                                   # 全 reactor（core/local/redis/k8s/codec/starter/demo）
 mvn -pl task/task-redis -am test           # 只跑 Redis 集成（需要本机 Docker）
-mvn -pl demo -am test -Dtest=FeatureIntegrationTest
+mvn -pl conformance -am test -Dtest=FeatureIntegrationTest
 ```
 
 - Redis 相关测试用 Testcontainers 拉 `redis:7-alpine`，固定映射端口 `16379`，Ryuk 已禁用（本机 Docker 端口分配不稳定），容器由测试类自己启停；
@@ -16,7 +16,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 
 ## Feature 集成矩阵（同一套场景 × 两后端）
 
-用例类：`demo` 模块的 `FeatureIntegrationTest`，参数化枚举 `Backend { LOCAL, REDIS }`。
+用例类：`conformance` 模块的 `FeatureIntegrationTest`，参数化枚举 `Backend { LOCAL, REDIS }`。
 每个场景在两个后端各跑一遍，断言完全相同——这是当前替代 TCK 的跨后端一致性验证。
 
 | # | Feature 场景 | 断言要点 | LOCAL | REDIS |
@@ -56,18 +56,23 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
 | spring-boot-starter | `ActuatorObservabilityTest` | 3 | 健康指示器 UP 与分引擎明细、提交/完成计数器、失败后死信计数器与 DLQ gauge |
 | admin | `TaskEngineAdminEndpointTest` | 3 | 只读端点视图（engines/deadLetters/fork）与自动配置注册 |
-| conformance | `LocalConformanceTest` / `RedisConformanceTest` | 24 | TCK 抽象契约套件（12 场景 × 2 后端）：submit/join 顺序、重试、DLQ 读取、启动前取消、密封、未知类型、maxTasks、优先级 claim、deadline、幂等、call、outbox 跨引擎投递 |
+| conformance | `LocalConformanceTest` / `RedisConformanceTest` | 24 | TCK 抽象契约套件（16 场景 × 2 后端）：submit/join 顺序、重试、DLQ 读取、启动前取消、密封、未知类型、maxTasks、优先级 claim、deadline、幂等、call、outbox 跨引擎投递、seal/submit 竞态、并发 submit/complete churn、cancel 与运行中 handler 竞态、lease reclaim fencing |
 | conformance | `LocalRestartChaosTest` / `RedisRestartChaosTest` | 2 | 混沌：local 在飞任务被 abort 后引擎重启重投递；Redis 容器重启（AOF 回放）后队列存活 |
 | demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
-| demo | `RoutedIntegrationTest` | 3 | 经 TaskDispatcher 的路由 call（Redis 目标与本地回落）、dispatch 决策落账 Redis、explain 预测目标 |
+| conformance | `FeatureIntegrationTest` / `RoutedIntegrationTest` | 5 + 3 | 自 demo 模块迁入：跨后端 feature 矩阵（IT-01..IT-05 参数化 ×2）与 RoutedEngine 路由/决策落账（IT-06） |
+| conformance | `LocalConformanceTest`（local 专属新增） | 6 | 多 waiter join 一致、超时后重 join、AGGREGATE/PER_TASK 模式、pause/resume、drain 等待在途任务、hook 抛异常隔离 |
+| demo | `OutboxDemoTest` | 1 | Outbox demo 端到端 |
+| demo | `DemoAppsExtraTest` | 4 | demo 入口：runDemo 输出/求和、outbox demo 运行、三个 demo app 的 main 存在性 |
 | demo | `ChainDemoTest` | 4 | 极简链式 demo：1:1 单续、单引擎 1:N 展开、多引擎主链+通知扇出（数字流水线，sum 校验） |
 
-总计 134 个测试方法，参数化展开后 138 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次；TCK 12 场景 × 2 后端 = 24 次执行）。
+总计 `src/test` 下声明 218 个测试方法（另有 16 个抽象 TCK 场景在两后端各跑一遍；`FeatureIntegrationTest` 的 5 场景参数化 ×2 后端 = 10 次执行）。
 
 ## 已知未覆盖（待补，按计划顺序）
 
-- **Conformance/TCK**：已落地（上方抽象套件 12 场景 × 双后端 + 两例混沌）；故障注入深度（哨兵切换时序、脑裂）仍待补；
+- **Conformance/TCK**：已落地（上方抽象套件 16 场景 × 双后端 + 两例混沌 + 6 例 local 专属）；故障注入深度（哨兵切换时序、脑裂）仍待补；
 - **K8s 真集群**：spawn/list/stop 只用 fake 验证了构建与映射，未连真 API server；
 - **混沌窗口**：Redis 主从切换、网络分区、worker kill -9 后的 reclaim 时序（`08` 验收清单 §6）；
 - **性能基线**：吞吐与 join 延迟（`13` §9 的压测门槛，含 guard 策略验证）；
 - 下一版 feature 对应的新测试随 feature 本身排期（路由、outbox、DLQ 的 consume/replay、PER_TASK 信号等）。
+
+> 注（2026-12）：原位于 `demo` 模块的集成测试（`FeatureIntegrationTest`、`RoutedIntegrationTest`）已迁入 `conformance`；本文档亦自 `docs/14-integration-tests.cn.md` 迁至 `conformance/`。

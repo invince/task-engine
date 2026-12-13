@@ -1,4 +1,4 @@
-package io.github.invince.taskengine.demo;
+package io.github.invince.taskengine.conformance;
 
 import io.github.invince.taskengine.api.FatalTaskException;
 
@@ -40,7 +40,7 @@ import redis.clients.jedis.HostAndPort;
 
 /**
  * Feature integration scenarios run unchanged against the local and Redis backends.
- * Registry: docs/14-integration-tests.md (IT-01..IT-05).
+ * Registry: conformance/14-integration-tests.md (IT-01..IT-05).
  */
 class FeatureIntegrationTest {
 
