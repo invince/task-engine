@@ -1,11 +1,8 @@
 package io.github.invince.taskengine.demo;
 
-import io.github.invince.taskengine.EngineManager;
 import io.github.invince.taskengine.api.EngineConfig;
-import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.chain.ChainedEngine;
-import io.github.invince.taskengine.chain.ChainTypes;
 import io.github.invince.taskengine.chain.LayerEntry;
 import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.model.SpawnMode;
@@ -78,7 +75,7 @@ public final class ChainDemoApp {
                 .build();
 
         try (chained) {
-            chained.startAll();
+            chained.start();
             var started = chained.start(5);
             var joined = started.join(Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
@@ -103,7 +100,7 @@ public final class ChainDemoApp {
                 .build();
 
         try (chained) {
-            chained.startAll();
+            chained.start();
             var started = chained.start(5);
             var joined = started.join(Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
@@ -132,7 +129,7 @@ public final class ChainDemoApp {
                 .stage(config("chain-s3-e2"), e2Type)
                 .stage(config("chain-s3-e4"), e4Type, r -> r)
                 .build();
-        child.startAll();
+        child.start();
 
         try (child) {
             var e3Type = TaskType.of("chain.s3.e3", Integer.class, Integer.class, (n, ctx) -> n + 100);
@@ -149,7 +146,7 @@ public final class ChainDemoApp {
                     .build();
 
             try (chained) {
-                chained.startAll();
+                chained.start();
                 var started = chained.start(5);
                 var joined = started.join(Duration.ofSeconds(10));
                 int stage1Out = (Integer) joined.stages().get(0).results().get(0);
@@ -186,29 +183,23 @@ public final class ChainDemoApp {
                 .stage(config("chain-s4-e2"), e2Type)
                 .stage(config("chain-s4-e4"), e4Type, r -> r)
                 .build();
-        child.startAll();
+        child.start();
 
         try (child) {
             var e3Type = TaskType.of("chain.s4.e3", Integer.class, Integer.class, (n, ctx) -> n + 100);
             var e1Plain = doubler("chain.s4.e1");
-            var e1Decorated = ChainTypes.continuesTo(e1Plain, e2Type, r -> r);
-            e1Decorated = ChainTypes.continuesTo(e1Decorated, e3Type, r -> r);
 
-            var e1Engine = LocalTaskEngines.local(config("chain-s4-e1"), HandlerRegistry.of(e1Decorated));
-            var e3Engine = LocalTaskEngines.local(config("chain-s4-e3"), HandlerRegistry.of(e3Type));
+            // parallel layer: sub-chain branch (pre-built) + config-created leaf branch
+            var parent = ChainedEngine.builder()
+                    .engineFactory(LocalTaskEngines::local)
+                    .stage(config("chain-s4-e1"), e1Plain)
+                    .stage(List.of(
+                            LayerEntry.prebuilt(child, r -> r),
+                            new LayerEntry<>(config("chain-s4-e3"), e3Type, r -> r)))
+                    .build();
 
-            try (EngineManager manager = EngineManager.builder()
-                    .engine("chain-s4-e1", e1Engine)
-                    .engine("chain-s4-e3", e3Engine)
-                    .build()) {
-                manager.startAll();
-                var parent = ChainedEngine.builder()
-                        .stage(e1Plain, e1Engine)
-                        .stage(e2Type, child)
-                        .stage(e3Type, e3Engine)
-                        .then(e1Plain, e2Type)
-                        .then(e1Plain, e3Type)
-                        .build();
+            try (parent) {
+                parent.start();
 
                 var started = parent.start(5);
                 var joined = started.join(Duration.ofSeconds(10));

@@ -39,9 +39,10 @@ import java.util.function.Function;
 /**
  * Chain facade over per-stage engines (one task type per engine).
  * Stages are declared by {@link Builder#stage}; continuation edges are
- * declared by {@link Builder#then} and carried by
- * {@link ChainTypes#continuesTo} hooks on the stage types, delivered by the
- * source engine's outbox relay to the bound target engine.
+ * carried by terminal hooks on the stage types (attached by
+ * {@link Stage#decorate} for pre-built engines, or by the integrated
+ * layer-declaration path), delivered by the source engine's outbox relay
+ * to the bound target engine.
  *
  * <p>{@link #start} stamps a chain id that propagates through every
  * continuation entry; {@link #join} cascades stage by stage (wait stage,
@@ -52,8 +53,7 @@ import java.util.function.Function;
 public final class ChainedEngine implements TaskEngine {
 
     /** One settled stage fork inside a join result. */
-    public record StageOutcome(String queue, ForkId forkId, ForkState state,
-                               List<Object> results, long failed) {}
+    public record StageOutcome(String queue, ForkState state, List<Object> results) {}
 
     /** Cascade join outcome: per-stage outcomes in execution order. */
     public record ChainJoinResult(String chainId, boolean timedOut, List<StageOutcome> stages) {}
@@ -117,9 +117,10 @@ public final class ChainedEngine implements TaskEngine {
         return fork;
     }
 
+    /** Start all stage engines (deduplicated by identity). */
     @Override
     public void start() {
-        startAll();
+        stageEngines.values().stream().distinct().forEach(TaskEngine::start);
     }
 
     private java.util.List<TaskEngine> distinctEngines() {
@@ -300,12 +301,19 @@ public final class ChainedEngine implements TaskEngine {
                     case OPEN -> { allDone = false; allSealedOrDone = false; anyOpen = true; }
                 }
             }
-            // Nested continuations still in flight (pending entries in this
-            // chained engine's stage backends) keep the composite non-terminal
-            // even when every directly-submitted fork has settled.
+            // Nested continuations still in flight keep the composite
+            // non-terminal even when every directly-submitted fork has
+            // settled: pending outbox entries in stage backends, plus
+            // ready/in-flight work in deeper engines that do not own any
+            // of this composite's forks (e.g. a sub-chain's inner stages).
             int nestedPending = 0;
+            var ownerEngines = new java.util.HashSet<TaskEngine>(forkEngines.values());
             for (TaskEngine engine : distinctEngines()) {
                 nestedPending += engine.pollOutboxEntries(64).size();
+                if (!ownerEngines.contains(engine)) {
+                    var broker = engine.status().broker();
+                    nestedPending += broker.ready() + broker.inFlight();
+                }
             }
             pending += nestedPending;
             if (nestedPending > 0) allDone = false;
@@ -465,22 +473,17 @@ public final class ChainedEngine implements TaskEngine {
         var engine = engineFor(type);
         Fork<O> fork = engine.fork(ForkOptions.defaults("chain:" + type.id()));
         var options = TaskOptions.builder().tags(Map.of("chain.id", chainId)).build();
-        TaskRef ref = fork.submit(type, input, options);
+        fork.submit(type, input, options);
         fork.seal();
         recordFork(chainId, engine, fork.id());
-        return new Chain(this, chainId, ref);
+        return new Chain(this, chainId);
     }
 
     /**
-     * Start a joinable chain from a declared stage: the stage carries both
-     * its engine and its (decorated) type, so no separate type argument —
-     * and no ambiguity about which registration the caller meant.
-     */
-    /**
      * Start the chain from its head: the first stage declared on the
-     * builder is the entry stage, so only the input is needed. (Use the
-     * Stage overload to start from a mid-chain stage.) The input type is
-     * validated against the entry stage's input type.
+     * builder is the entry stage, so only the input is needed. The input
+     * type is validated against the entry stage's input type. (Start from
+     * a mid-chain stage via {@link #start(TaskType, Object)}.)
      */
     @SuppressWarnings("unchecked")
     public <I> Chain start(I input) {
@@ -493,7 +496,7 @@ public final class ChainedEngine implements TaskEngine {
         return start((Stage<Object, Object>) entryStage, (Object) input);
     }
 
-    public <I, O> Chain start(Stage<I, O> stage, I input) {
+    private <I, O> Chain start(Stage<I, O> stage, I input) {
         Objects.requireNonNull(stage, "stage");
         var registered = engineFor(stage.type());
         if (registered != stage.engine()) {
@@ -541,8 +544,8 @@ public final class ChainedEngine implements TaskEngine {
                     var snap = stage.engine().snapshotFork(stage.forkId());
                     if (isTerminal(snap.state())) {
                         var values = stage.engine().forkResults(stage.forkId()).stream().map(r -> r.value()).toList();
-                        outcomes.add(new StageOutcome(stage.engine().config().queue(), stage.forkId(),
-                                snap.state(), values, snap.failed()));
+                        outcomes.add(new StageOutcome(stage.engine().config().queue(),
+                                snap.state(), values));
                         index++;
                         continue;
                     }
@@ -601,16 +604,6 @@ public final class ChainedEngine implements TaskEngine {
         return true;
     }
 
-    /** Stage engines by type id (only engines created via the decl path are owned/closable). */
-    public Map<String, TaskEngine> engines() {
-        return stageEngines;
-    }
-
-    /** Start all stage engines (deduplicated by identity). */
-    public void startAll() {
-        stageEngines.values().stream().distinct().forEach(TaskEngine::start);
-    }
-
     /** Close engines created by the integrated decl path; pre-built engines stay caller-owned. */
     @Override
     public void close() {
@@ -627,7 +620,7 @@ public final class ChainedEngine implements TaskEngine {
         private Stage<?, ?> entryStage;
 
         /** Register the engine serving {@code type} (one stage = one type = one engine). */
-        public Builder stage(TaskType<?, ?> type, TaskEngine engine) {
+        private Builder stage(TaskType<?, ?> type, TaskEngine engine) {
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(engine, "engine");
             var prev = stageEngines.putIfAbsent(type.id(), engine);
@@ -637,21 +630,6 @@ public final class ChainedEngine implements TaskEngine {
             if (entryStage == null) {
                 entryStage = new Stage<>(engine, type, List.of());
             }
-            return this;
-        }
-
-        /**
-         * Declare a continuation edge {@code from -> to}: at build time the
-         * source stage engine binds {@code to} as its outbox delivery target,
-         * so the continuation hook's entry lands on the target stage engine.
-         * Both types must already be registered via {@link #stage}.
-         * Named {@code then} (not link): links are reserved for parent-child
-         * tree attachment; chain edges are sequential continuations.
-         */
-        public Builder then(TaskType<?, ?> from, TaskType<?, ?> to) {
-            Objects.requireNonNull(from, "from");
-            Objects.requireNonNull(to, "to");
-            links.add(new EdgeBind(from.id(), to.id(), null));
             return this;
         }
 
@@ -745,7 +723,7 @@ public final class ChainedEngine implements TaskEngine {
             }
             for (EdgeBind link : links) {
                 var source = stageEngines.get(link.fromTypeId());
-                var target = link.target() != null ? link.target() : stageEngines.get(link.toTypeId());
+                var target = link.target();
                 if (source == null || target == null) {
                     throw new IllegalStateException("chain link references unregistered stage: "
                             + link.fromTypeId() + " -> " + link.toTypeId());

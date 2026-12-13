@@ -55,15 +55,17 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | Context assembly yields an EngineManager bean, the orders engine is built and call works |
 | spring-boot-starter | `ActuatorObservabilityTest` | 3 | Health indicator UP with per-engine details, submitted/completed counters, DLQ gauges and dead-letter counters after failure |
 | admin | `TaskEngineAdminEndpointTest` | 3 | Read-only endpoint views (engines/deadLetters/fork) and auto-configuration registration |
+| conformance | `LocalConformanceTest` / `RedisConformanceTest` | 24 | TCK abstract suite (12 scenarios × 2 backends): submit/join order, retry, DLQ read, cancel-before-start, seal, unknown type, maxTasks, priority claim, deadline, idempotency, call, outbox cross-engine delivery |
+| conformance | `LocalRestartChaosTest` / `RedisRestartChaosTest` | 2 | Chaos: aborted local task redelivered after engine restart over the same store; queued Redis work survives container restart (AOF replay) |
 | demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
 | demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
 | demo | `ChainDemoTest` | 4 | Minimal chain demos: 1:1 single next, 1:N expansion on one engine, multi-engine main+notify fan-out (numeric pipelines, sum-checked) |
 
-Total 107 test methods, 112 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 133 test methods, 138 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10; TCK 12 scenarios × 2 backends = 24 executions). after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 
-- **Conformance/TCK** (v1 close-out phase): the abstract contract suite + fault-injection cases; each backend's tests are currently handwritten equivalent scenarios, to be consolidated once the TCK lands;
+- **Conformance/TCK**: landed as the abstract suite above (12 scenarios × local/redis) plus the two chaos cases; fault-injection depth (Sentinel failover timing, split-brain) remains open;
 - **Real K8s cluster**: spawn/list/stop verified only for build and mapping with a fake, never connected to a real API server;
 - **Chaos windows**: Redis primary-replica failover, network partition, reclaim timing after a worker is kill -9'd (`08` acceptance checklist §6);
 - **Performance baseline**: throughput and join latency (the load-test threshold of `13` §9, including guard-strategy verification);

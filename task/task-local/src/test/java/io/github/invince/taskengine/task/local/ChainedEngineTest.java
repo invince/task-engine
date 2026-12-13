@@ -10,9 +10,9 @@ import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.chain.ChainedEngine;
+import io.github.invince.taskengine.chain.LayerEntry;
 import io.github.invince.taskengine.chain.NextEdge;
 import io.github.invince.taskengine.chain.Stage;
-import io.github.invince.taskengine.chain.ChainTypes;
 import io.github.invince.taskengine.model.SpawnMode;
 import java.time.Duration;
 import java.util.List;
@@ -37,9 +37,14 @@ class ChainedEngineTest {
     static final String AUDIT_Q = "chain-audit";
 
     private EngineManager manager;
+    /** Chains built via the integrated stage(...) path own their engines; closed here. */
+    private ChainedEngine ownedChain;
     private final List<String> auditReceived = new CopyOnWriteArrayList<>();
 
-    @AfterEach void tearDown() { if (manager != null) manager.close(); }
+    @AfterEach void tearDown() {
+        if (manager != null) manager.close();
+        if (ownedChain != null) ownedChain.close();
+    }
 
     private EngineConfig config(String queue) {
         return EngineConfig.builder()
@@ -68,30 +73,17 @@ class ChainedEngineTest {
     void threeStageChainContinuesAcrossEnginesViaOutbox() throws Exception {
         var notifyPlain = TaskType.of("chain.notify", String.class, String.class,
                 (in, ctx) -> "noted:" + in);
-        var notifyChained = ChainTypes.continuesTo(notifyPlain, auditType, r -> r);
-
         var orderPlain = TaskType.of("chain.order", String.class, String.class,
                 (in, ctx) -> "processed:" + in);
-        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain,
-                r -> "stage2:" + r);
-
-        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
-        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyChained));
-        var auditEngine = LocalTaskEngines.local(config(AUDIT_Q), HandlerRegistry.of(auditType));
-        manager = EngineManager.builder()
-                .engine(ORDER_Q, orderEngine)
-                .engine(NOTIFY_Q, notifyEngine)
-                .engine(AUDIT_Q, auditEngine)
-                .build();
-        manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(notifyPlain, notifyEngine)
-                .stage(auditType, auditEngine)
-                .then(orderPlain, notifyPlain)
-                .then(notifyPlain, auditType)
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config(ORDER_Q), orderPlain)
+                .stage(config(NOTIFY_Q), notifyPlain, r -> "stage2:" + r)
+                .stage(config(AUDIT_Q), auditType, r -> r)
                 .build();
+        ownedChain = chain;
+        chain.start();
 
         var ref = chain.dispatch(orderPlain, "A1");
         assertEquals("chain.order", ref.typeId());
@@ -127,17 +119,24 @@ class ChainedEngineTest {
                 (in, ctx) -> { smsReceived.add(in); return "sent"; });
         var deliverPlain = TaskType.of("fan.deliver", String.class, String.class,
                 (in, ctx) -> "delivered:" + in);
-        var deliver = ChainTypes.continuesTo(deliverPlain, sms, r -> "sms:" + r);
         var orderPlain = TaskType.of("fan.order", String.class, String.class,
                 (in, ctx) -> "processed:" + in);
-        // main chain edge + side-effect edge on the same terminal stage
-        var order = ChainTypes.continuesTo(orderPlain, deliverPlain, r -> "deliver-for:" + r);
-        order = ChainTypes.continuesTo(order, notify, r -> "notify:" + r);
 
-        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
-        var deliverEngine = LocalTaskEngines.local(config("fan-deliver"), HandlerRegistry.of(deliver));
+        // Selective fan-out (deliver-only -> sms) is not a plain layer graph,
+        // so this stays on the pre-built Stage path: decorate leaf-first.
         var notifyEngine = LocalTaskEngines.local(config("fan-notify"), HandlerRegistry.of(notify));
         var smsEngine = LocalTaskEngines.local(config("fan-sms"), HandlerRegistry.of(sms));
+        var deliverStaged = Stage.decorate(deliverPlain,
+                NextEdge.main(smsEngine, sms, r -> "sms:" + r));
+        var deliverEngine = LocalTaskEngines.local(config("fan-deliver"),
+                HandlerRegistry.of(deliverStaged.type()));
+        // main chain edge + side-effect edge on the same terminal stage
+        var orderStaged = Stage.decorate(orderPlain, List.of(
+                NextEdge.main(deliverEngine, deliverPlain, r -> "deliver-for:" + r),
+                NextEdge.notify(notifyEngine, notify, r -> "notify:" + r)));
+        var orderEngine = LocalTaskEngines.local(config("fan-order"),
+                HandlerRegistry.of(orderStaged.type()));
+
         manager = EngineManager.builder()
                 .engine("fan-order", orderEngine)
                 .engine("fan-deliver", deliverEngine)
@@ -147,13 +146,10 @@ class ChainedEngineTest {
         manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(deliverPlain, deliverEngine)
-                .stage(notify, notifyEngine)
-                .stage(sms, smsEngine)
-                .then(orderPlain, deliverPlain)
-                .then(orderPlain, notify)
-                .then(deliverPlain, sms)
+                .stage(orderStaged.toStage(orderEngine))
+                .stage(deliverStaged.toStage(deliverEngine))
+                .stage(new Stage<>(notifyEngine, notify, List.of()))
+                .stage(new Stage<>(smsEngine, sms, List.of()))
                 .build();
 
         chain.dispatch(orderPlain, "A1");
@@ -171,11 +167,12 @@ class ChainedEngineTest {
                 (in, ctx) -> { compensations.add(in); return "compensated"; });
         var orderPlain = TaskType.of("fan.order", String.class, String.class,
                 (in, ctx) -> { throw new io.github.invince.taskengine.api.FatalTaskException("boom"); });
-        var order = ChainTypes.continuesOnFailureTo(orderPlain, compensate,
-                err -> "failed:" + err.getMessage());
 
-        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
         var compEngine = LocalTaskEngines.local(config("fan-comp"), HandlerRegistry.of(compensate));
+        var orderStaged = Stage.decorate(orderPlain,
+                NextEdge.onFailure(compEngine, compensate, err -> "failed:" + err.getMessage()));
+        var orderEngine = LocalTaskEngines.local(config("fan-order"),
+                HandlerRegistry.of(orderStaged.type()));
         manager = EngineManager.builder()
                 .engine("fan-order", orderEngine)
                 .engine("fan-comp", compEngine)
@@ -183,9 +180,8 @@ class ChainedEngineTest {
         manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(compensate, compEngine)
-                .then(orderPlain, compensate)
+                .stage(orderStaged.toStage(orderEngine))
+                .stage(new Stage<>(compEngine, compensate, List.of()))
                 .build();
 
         chain.dispatch(orderPlain, "A1");
@@ -200,22 +196,15 @@ class ChainedEngineTest {
                 (in, ctx) -> { items.add(in); return "item-done"; });
         var orderPlain = TaskType.of("fan.order", String.class, String.class,
                 (in, ctx) -> in);
-        var order = ChainTypes.continuesToMany(orderPlain, item,
-                orderId -> List.of("item1:" + orderId, "item2:" + orderId, "item3:" + orderId));
-
-        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
-        var itemEngine = LocalTaskEngines.local(config("fan-item"), HandlerRegistry.of(item));
-        manager = EngineManager.builder()
-                .engine("fan-order", orderEngine)
-                .engine("fan-item", itemEngine)
-                .build();
-        manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(item, itemEngine)
-                .then(orderPlain, item)
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("fan-order"), orderPlain)
+                .stage(config("fan-item"), item,
+                        orderId -> List.of("item1:" + orderId, "item2:" + orderId, "item3:" + orderId))
                 .build();
+        ownedChain = chain;
+        chain.start();
 
         chain.dispatch(orderPlain, "A1");
         awaitTrue("all expanded items delivered", () -> items.size() == 3);
@@ -229,21 +218,14 @@ class ChainedEngineTest {
                 (in, ctx) -> { items.add(in); return "item-done"; });
         var orderPlain = TaskType.of("fan.order", String.class, String.class,
                 (in, ctx) -> in);
-        var order = ChainTypes.continuesToMany(orderPlain, item, orderId -> List.of());
-
-        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
-        var itemEngine = LocalTaskEngines.local(config("fan-item"), HandlerRegistry.of(item));
-        manager = EngineManager.builder()
-                .engine("fan-order", orderEngine)
-                .engine("fan-item", itemEngine)
-                .build();
-        manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(item, itemEngine)
-                .then(orderPlain, item)
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("fan-order"), orderPlain)
+                .stage(config("fan-item"), item, orderId -> List.of())
                 .build();
+        ownedChain = chain;
+        chain.start();
 
         chain.dispatch(orderPlain, "A1");
         Thread.sleep(500);
@@ -254,28 +236,17 @@ class ChainedEngineTest {
     void startChainJoinCascadesAndGathers() throws Exception {
         var notifyPlain = TaskType.of("chain.notify", String.class, String.class,
                 (in, ctx) -> "noted:" + in);
-        var notifyChained = ChainTypes.continuesTo(notifyPlain, auditType, r -> r);
         var orderPlain = TaskType.of("chain.order", String.class, String.class,
                 (in, ctx) -> "processed:" + in);
-        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain, r -> "stage2:" + r);
-
-        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
-        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyChained));
-        var auditEngine = LocalTaskEngines.local(config(AUDIT_Q), HandlerRegistry.of(auditType));
-        manager = EngineManager.builder()
-                .engine(ORDER_Q, orderEngine)
-                .engine(NOTIFY_Q, notifyEngine)
-                .engine(AUDIT_Q, auditEngine)
-                .build();
-        manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(notifyPlain, notifyEngine)
-                .stage(auditType, auditEngine)
-                .then(orderPlain, notifyPlain)
-                .then(notifyPlain, auditType)
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config(ORDER_Q), orderPlain)
+                .stage(config(NOTIFY_Q), notifyPlain, r -> "stage2:" + r)
+                .stage(config(AUDIT_Q), auditType, r -> r)
                 .build();
+        ownedChain = chain;
+        chain.start();
 
         var started = chain.start(orderPlain, "A1");
         var result = started.join(Duration.ofSeconds(10));
@@ -301,21 +272,14 @@ class ChainedEngineTest {
         });
         var orderPlain = TaskType.of("chain.order", String.class, String.class,
                 (in, ctx) -> "processed:" + in);
-        var orderChained = ChainTypes.continuesTo(orderPlain, slowAudit, r -> r);
-
-        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
-        var auditEngine = LocalTaskEngines.local(config(AUDIT_Q), HandlerRegistry.of(slowAudit));
-        manager = EngineManager.builder()
-                .engine(ORDER_Q, orderEngine)
-                .engine(AUDIT_Q, auditEngine)
-                .build();
-        manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(slowAudit, auditEngine)
-                .then(orderPlain, slowAudit)
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config(ORDER_Q), orderPlain)
+                .stage(config(AUDIT_Q), slowAudit, r -> r)
                 .build();
+        ownedChain = chain;
+        chain.start();
 
         var started = chain.start(orderPlain, "A1");
         assertTrue(auditEntered.await(5, TimeUnit.SECONDS));
@@ -340,21 +304,14 @@ class ChainedEngineTest {
             releaseOrder.await(10, TimeUnit.SECONDS);
             return "processed:" + in;
         });
-        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain, r -> r);
-
-        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
-        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyPlain));
-        manager = EngineManager.builder()
-                .engine(ORDER_Q, orderEngine)
-                .engine(NOTIFY_Q, notifyEngine)
-                .build();
-        manager.startAll();
 
         var chain = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(notifyPlain, notifyEngine)
-                .then(orderPlain, notifyPlain)
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config(ORDER_Q), orderPlain)
+                .stage(config(NOTIFY_Q), notifyPlain, r -> r)
                 .build();
+        ownedChain = chain;
+        chain.start();
 
         var started = chain.start(orderPlain, "A1");
         assertTrue(orderEntered.await(5, TimeUnit.SECONDS));
@@ -387,14 +344,14 @@ class ChainedEngineTest {
         var notifyEngine = LocalTaskEngines.local(config("uni-notify"), HandlerRegistry.of(notify));
         var smsEngine = LocalTaskEngines.local(config("uni-sms"), HandlerRegistry.of(sms));
 
-        var deliverStaged = ChainTypes.stage(deliverPlain,
+        var deliverStaged = Stage.decorate(deliverPlain,
                 NextEdge.notify(smsEngine, sms, r -> "sms:" + r));
         var deliverEngine = LocalTaskEngines.local(config("uni-deliver"), HandlerRegistry.of(deliverStaged.type()));
 
         var orderEdges = List.of(
                 NextEdge.main(deliverEngine, deliverPlain, r -> "deliver-for:" + r),
                 NextEdge.notify(notifyEngine, notify, r -> "notify:" + r));
-        var orderStaged = ChainTypes.stage(orderPlain, orderEdges);
+        var orderStaged = Stage.decorate(orderPlain, orderEdges);
         var orderEngine = LocalTaskEngines.local(config("uni-order"), HandlerRegistry.of(orderStaged.type()));
 
         manager = EngineManager.builder()
@@ -439,22 +396,15 @@ class ChainedEngineTest {
                 (in, ctx) -> "noted:" + in);
         var orderPlain = TaskType.of("chain.order", String.class, String.class,
                 (in, ctx) -> "processed:" + in);
-        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain, r -> "n:" + r);
-
-        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
-        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyPlain));
-        manager = EngineManager.builder()
-                .engine(ORDER_Q, orderEngine)
-                .engine(NOTIFY_Q, notifyEngine)
-                .build();
-        manager.startAll();
 
         // one topology, two executions (the Engine/Fork split: ChainedEngine is reusable)
         var chained = ChainedEngine.builder()
-                .stage(orderPlain, orderEngine)
-                .stage(notifyPlain, notifyEngine)
-                .then(orderPlain, notifyPlain)
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config(ORDER_Q), orderPlain)
+                .stage(config(NOTIFY_Q), notifyPlain, r -> "n:" + r)
                 .build();
+        ownedChain = chained;
+        chained.start();
 
         var first = chained.start("A1");
         var second = chained.start("B2");
@@ -485,31 +435,24 @@ class ChainedEngineTest {
                 .stage(config("nest-e2"), e2Type)
                 .stage(config("nest-e4"), e4Type, r -> r)
                 .build();
-        child.startAll();
+        child.start();
 
         var e3Type = TaskType.of("nest.e3", Integer.class, Integer.class,
                 (in, ctx) -> { e3Received.add("e3:" + in); return in + 100; });
         var e1Plain = TaskType.of("nest.e1", Integer.class, Integer.class,
                 (in, ctx) -> in * 2);
-        var e1Decorated = ChainTypes.continuesTo(e1Plain, e2Type, r -> r);
-        e1Decorated = ChainTypes.continuesTo(e1Decorated, e3Type, r -> r);
-
-        var e1Engine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(e1Decorated));
-        var e3Engine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(e3Type));
-        manager = EngineManager.builder()
-                .engine(ORDER_Q, e1Engine)
-                .engine(NOTIFY_Q, e3Engine)
-                .build();
-        manager.startAll();
 
         try {
+            // parent fans out to the pre-built sub-chain (e2 branch only) and leaf e3
             var parent = ChainedEngine.builder()
-                    .stage(e1Plain, e1Engine)
-                    .stage(e2Type, child)
-                    .stage(e3Type, e3Engine)
-                    .then(e1Plain, e2Type)
-                    .then(e1Plain, e3Type)
+                    .engineFactory(LocalTaskEngines::local)
+                    .stage(config(ORDER_Q), e1Plain)
+                    .stage(List.of(
+                            LayerEntry.prebuilt(child, r -> r),
+                            new LayerEntry<>(config(NOTIFY_Q), e3Type, r -> r)))
                     .build();
+            ownedChain = parent;
+            parent.start();
 
             var started = parent.start(5);
             var joined = started.join(Duration.ofSeconds(10));

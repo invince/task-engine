@@ -1,6 +1,5 @@
 package io.github.invince.taskengine.chain;
 
-import io.github.invince.taskengine.api.TaskRef;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.function.Function;
@@ -14,17 +13,13 @@ import java.util.function.Function;
 public final class Chain {
     private final ChainedEngine owner;
     private final String chainId;
-    private final TaskRef entry;
 
-    Chain(ChainedEngine owner, String chainId, TaskRef entry) {
+    Chain(ChainedEngine owner, String chainId) {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.chainId = Objects.requireNonNull(chainId, "chainId");
-        this.entry = Objects.requireNonNull(entry, "entry");
     }
 
     public String chainId() { return chainId; }
-
-    public TaskRef entry() { return entry; }
 
     /** Cascade join: wait stages in execution order until the whole chain settles or timeout. */
     public ChainedEngine.ChainJoinResult join(Duration timeout) {

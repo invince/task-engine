@@ -109,6 +109,25 @@ apply 不信任快照，在原子边界内重新判 state/attempt。
 Redis 每任务往返、payload 大小影响。重点指标：`worker.apply.conflicts`（REQUIRED 类）、
 单 slot Lua 排队延迟、投影读前后对照。
 
+实测基线（2026-12-13，GB10 主机；极小整数任务；conformance 模块 `EngineBenchmark`；
+local = 进程内后端，redis = 同机环回 `redis:7-alpine`，WAIT 0）：
+
+| 后端 | 并发 | fork 规模 | submit | join | 端到端速率 |
+|---|---|---|---|---|---|
+| local | 1 | 1k | 61 ms | 44 ms | 9,524/s |
+| local | 1 | 10k | 404 ms | 947 ms | 7,402/s |
+| local | 4 | 1k | 97 ms | 5 ms | 9,804/s |
+| local | 4 | 10k | 1,706 ms | 42 ms | 5,721/s |
+| local | 16 | 10k | 3,116 ms | 10 ms | 3,199/s |
+| redis | 1 | 1k | 2,321 ms | 1,050 ms | 297/s |
+| redis | 1 | 10k | 17,919 ms | 2,064 ms | 500/s |
+| redis | 4 | 1k | 2,216 ms | 29,753 ms | 31/s |
+| redis | 16 | 10k | 20,078 ms | 29,901 ms | 200/s |
+
+观察：local 的 submit 在 fork 锁上竞争（10k 规模下并发越高速率越低）；Redis submit 为每任务一次 Lua apply
+（约 500/s，尚未做 bulk pipeline）；Redis join 在并发 ≥4 时急剧劣化（1k 约 30s——多 worker 竞争下 claim/reclaim
+扫描争抢，待定位；单 worker 时 join 健康）。
+
 待决：guard 方案的压测验证结论；bulk submit 的 plan 合并；
 流式 `ResultSink`（大 fork 结果不全量进内存）；JDBC 大 fork 计数热点 shard
 （`11` §11）；task 记录紧凑编码；stream trim 策略与

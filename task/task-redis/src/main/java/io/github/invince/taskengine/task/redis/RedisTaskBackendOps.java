@@ -743,8 +743,12 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         m.put("typeId", e.typeId());
         Class<?> inType = inputTypes.get(e.typeId());
         String b64 = "";
-        if (inType != null && e.payload() != null) {
+        if (e.payload() != null) {
+            // Cross-engine entries: the notify type may not be registered on the
+            // SOURCE engine — fall back to the payload's runtime class.
+            inType = inType != null ? inType : e.payload().getClass();
             b64 = Base64.getEncoder().encodeToString(codec.encode(e.payload(), (Class) inType));
+            m.put("payloadClass", e.payload().getClass().getName());
         }
         m.put("payloadB64", b64);
         m.put("createdAtMs", e.createdAt().toEpochMilli());
@@ -759,8 +763,14 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         Class<?> inType = inputTypes.get(typeId);
         Object payload = null;
         String b64 = String.valueOf(m.getOrDefault("payloadB64", ""));
-        if (inType != null && !b64.isEmpty()) {
-            payload = codec.decode(Base64.getDecoder().decode(b64), (Class) inType);
+        if (!b64.isEmpty()) {
+            if (inType == null && m.containsKey("payloadClass")) {
+                try { inType = Class.forName(String.valueOf(m.get("payloadClass"))); }
+                catch (ClassNotFoundException ignored) {}
+            }
+            if (inType != null) {
+                payload = codec.decode(Base64.getDecoder().decode(b64), (Class) inType);
+            }
         }
         return new OutboxEntry(
                 String.valueOf(m.get("entryId")),

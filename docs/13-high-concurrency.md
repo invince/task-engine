@@ -109,6 +109,27 @@ Load-test baseline (`04` §1.3): how small-task throughput varies with concurren
 Redis round trips per task, payload-size impact. Key metrics: `worker.apply.conflicts` (REQUIRED class),
 single-slot Lua queueing latency, before/after comparison of projection reads.
 
+Measured baseline (2026-12-13, GB10 host; tiny integer tasks; `EngineBenchmark` in the conformance module;
+local = in-process backend, redis = `redis:7-alpine` on loopback, WAIT 0):
+
+| backend | concurrency | fork size | submit | join | end-to-end rate |
+|---|---|---|---|---|---|
+| local | 1 | 1k | 61 ms | 44 ms | 9,524/s |
+| local | 1 | 10k | 404 ms | 947 ms | 7,402/s |
+| local | 4 | 1k | 97 ms | 5 ms | 9,804/s |
+| local | 4 | 10k | 1,706 ms | 42 ms | 5,721/s |
+| local | 16 | 10k | 3,116 ms | 10 ms | 3,199/s |
+| redis | 1 | 1k | 2,321 ms | 1,050 ms | 297/s |
+| redis | 1 | 10k | 17,919 ms | 2,064 ms | 500/s |
+| redis | 4 | 1k | 2,216 ms | 29,753 ms | 31/s |
+| redis | 16 | 10k | 20,078 ms | 29,901 ms | 200/s |
+
+Observations: local submit contends on the fork lock (rate falls as
+concurrency rises at 10k); Redis submit is one Lua apply per task
+(~500/s, no bulk pipelining yet); Redis join degrades sharply at
+concurrency >= 4 (~30 s at 1k — claim/reclaim contention under multiple
+competing workers, under investigation; single-worker join is healthy).
+
 Open: load-test verification conclusions for the guard scheme; plan merging for bulk submit;
 streaming `ResultSink` (large-fork results not fully loaded into memory); the JDBC large-fork count hotspot shard
 (`11` §11); compact task-record encoding; stream trim strategy and
