@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.task.redis;
 
+import io.github.invince.taskengine.model.DeadLetterEntry;
+
 import io.github.invince.taskengine.model.OutboxEntry;
 import io.github.invince.taskengine.model.RouteDecision;
 import io.github.invince.taskengine.spi.VersionGuard;
@@ -789,6 +791,25 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
             }
             return null;
         });
+    }
+
+    @Override
+    public List<DeadLetterEntry> listDeadLetters(int limit) {
+        if (limit <= 0) return List.of();
+        return withJedis(jedis -> jedis.xrange(dlqKey(), StreamEntryID.MINIMUM_ID, StreamEntryID.MAXIMUM_ID, limit)
+                .stream()
+                .map(entry -> {
+                    var f = entry.getFields();
+                    var error = new TaskError(
+                            emptyToNull(f.getOrDefault("errorCode", "")),
+                            emptyToNull(f.getOrDefault("errorType", "")),
+                            emptyToNull(f.getOrDefault("errorMessage", "")),
+                            false, null);
+                    long deadMs = f.containsKey("deadAtMs") ? Long.parseLong(f.get("deadAtMs")) : System.currentTimeMillis();
+                    return new DeadLetterEntry(
+                            fromFields(f), error, Instant.ofEpochMilli(deadMs));
+                })
+                .toList());
     }
 
     private String encodeTaskRecord(TaskRecord r) {

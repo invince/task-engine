@@ -1,5 +1,8 @@
 package io.github.invince.taskengine.engine;
 
+import io.github.invince.taskengine.model.DeadLetterEntry;
+import java.util.Collection;
+
 import io.github.invince.taskengine.api.DrainResult;
 import io.github.invince.taskengine.api.TaskOptions;
 import io.github.invince.taskengine.model.OutboxEntry;
@@ -88,7 +91,7 @@ public final class EngineImpl implements TaskEngine {
 
     /** Discard pending outbox entries by id without delivering them. */
     @Override
-    public void discardOutboxEntries(java.util.Collection<String> entryIds) {
+    public void discardOutboxEntries(Collection<String> entryIds) {
         backend.taskOps().markOutboxSent(entryIds);
     }
 
@@ -365,6 +368,11 @@ public final class EngineImpl implements TaskEngine {
     }
 
     @Override public void requestWorker(WorkerKind kind) { supervisor.requestWorker(kind); }
+
+    @Override
+    public List<DeadLetterEntry> listDeadLetters(int limit) {
+        return backend.taskOps().listDeadLetters(limit);
+    }
 
     @Override
     public EngineStatus status() {

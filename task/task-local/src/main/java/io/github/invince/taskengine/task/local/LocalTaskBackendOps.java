@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.task.local;
 
+import io.github.invince.taskengine.model.DeadLetterEntry;
+
 import io.github.invince.taskengine.model.OutboxEntry;
 import java.util.Collection;
 import io.github.invince.taskengine.model.ResultMode;
@@ -446,7 +448,15 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     }
 
     /** Test/ops visibility into dead letters. */
-    public List<Envelope> deadLetterEnvelopes() {
+        @Override
+    public List<DeadLetterEntry> listDeadLetters(int limit) {
+        if (limit <= 0) return List.of();
+        return deadLetters.stream().limit(limit)
+                .map(d -> new DeadLetterEntry(d.envelope(), d.error(), d.at()))
+                .toList();
+    }
+
+public List<Envelope> deadLetterEnvelopes() {
         return deadLetters.stream().map(DeadEntry::envelope).toList();
     }
 

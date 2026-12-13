@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.spi;
 
+import io.github.invince.taskengine.model.DeadLetterEntry;
+
 import io.github.invince.taskengine.model.OutboxEntry;
 import java.util.Collection;
 
@@ -61,6 +63,14 @@ public interface TaskBackendOps extends AutoCloseable {
 
     /** Queue counters for status/drain/metrics: ready, in-flight, delayed, dead-letter counts. */
     BrokerStatus status();
+
+    /**
+     * Oldest dead letters first, up to {@code limit}; read-only peek (no
+     * consume/replay in this release). Default: no dead letters visible.
+     */
+    default List<DeadLetterEntry> listDeadLetters(int limit) {
+        return List.of();
+    }
 
     /**
      * Pending outbox entries (oldest first, up to {@code limit}); non-destructive:

@@ -1,4 +1,7 @@
 package io.github.invince.taskengine;
+
+import io.github.invince.taskengine.model.DeadLetterEntry;
+import java.util.Collection;
 import io.github.invince.taskengine.api.DrainResult;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.EngineStatus;
@@ -56,7 +59,7 @@ public interface TaskEngine extends TaskDispatcher, AutoCloseable {
     }
 
     /** Discard pending outbox entries hosted by this engine without delivering them. */
-    default void discardOutboxEntries(java.util.Collection<String> entryIds) {
+    default void discardOutboxEntries(Collection<String> entryIds) {
     }
 
     /** Extension item (cross-process fork recovery); not implemented in this release. */
@@ -96,6 +99,11 @@ public interface TaskEngine extends TaskDispatcher, AutoCloseable {
     }
 
     EngineStatus status();
+
+    /** Oldest dead letters first, up to {@code limit} (read-only; consumers/replay are a later version). */
+    default List<DeadLetterEntry> listDeadLetters(int limit) {
+        return List.of();
+    }
 
     void stop();
 
