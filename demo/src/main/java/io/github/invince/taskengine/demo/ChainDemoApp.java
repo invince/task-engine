@@ -172,4 +172,62 @@ public final class ChainDemoApp {
             throw new IllegalStateException(e);
         }
     }
+
+    /** Scenario 4 (nested): engine1 -> (sub-chain engine2 -> engine4, leaf engine3). Returns engine4 result (1100). */
+    static int runNestedChain(PrintStream out) {
+        List<Integer> e4Received = new CopyOnWriteArrayList<>();
+
+        var e4Type = TaskType.of("chain.s4.e4", Integer.class, Integer.class,
+                (n, ctx) -> { e4Received.add(n); return n + 1000; });
+        var e2Type = TaskType.of("chain.s4.e2", Integer.class, Integer.class, (n, ctx) -> n * 10);
+        // sub-chain e2 -> e4, serving as one stage engine of the parent chain
+        var child = ChainedEngine.builder()
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("chain-s4-e2"), e2Type)
+                .stage(config("chain-s4-e4"), e4Type, r -> r)
+                .build();
+        child.startAll();
+
+        try (child) {
+            var e3Type = TaskType.of("chain.s4.e3", Integer.class, Integer.class, (n, ctx) -> n + 100);
+            var e1Plain = doubler("chain.s4.e1");
+            var e1Decorated = ChainTypes.continuesTo(e1Plain, e2Type, r -> r);
+            e1Decorated = ChainTypes.continuesTo(e1Decorated, e3Type, r -> r);
+
+            var e1Engine = LocalTaskEngines.local(config("chain-s4-e1"), HandlerRegistry.of(e1Decorated));
+            var e3Engine = LocalTaskEngines.local(config("chain-s4-e3"), HandlerRegistry.of(e3Type));
+
+            try (EngineManager manager = EngineManager.builder()
+                    .engine("chain-s4-e1", e1Engine)
+                    .engine("chain-s4-e3", e3Engine)
+                    .build()) {
+                manager.startAll();
+                var parent = ChainedEngine.builder()
+                        .stage(e1Plain, e1Engine)
+                        .stage(e2Type, child)
+                        .stage(e3Type, e3Engine)
+                        .then(e1Plain, e2Type)
+                        .then(e1Plain, e3Type)
+                        .build();
+
+                var started = parent.start(5);
+                var joined = started.join(Duration.ofSeconds(10));
+                int stage1Out = (Integer) joined.stages().get(0).results().get(0);
+                var subOut = joined.stages().stream()
+                        .filter(s -> s.queue().equals("chain-s4-e2"))
+                        .flatMap(s -> s.results().stream())
+                        .map(v -> (Integer) v).sorted().toList();
+                var sideOut = joined.stages().stream()
+                        .filter(s -> s.queue().equals("chain-s4-e3"))
+                        .flatMap(s -> s.results().stream())
+                        .map(v -> (Integer) v).sorted().toList();
+                int e4Out = e4Received.isEmpty() ? -1 : e4Received.get(0) + 1000;
+                out.println("s4: 5 -> stage1=" + stage1Out + " subchain-e2=" + subOut
+                        + " e4=" + e4Out + " side-e3=" + sideOut);
+                return e4Out;
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
 }
