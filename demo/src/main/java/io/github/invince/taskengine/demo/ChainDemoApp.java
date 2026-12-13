@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Three minimal chain scenarios over integer pipelines (local stack), all
+ * Four minimal chain scenarios over integer pipelines (local stack), all
  * declared layer by layer on the integrated builder: {@code stage(...)}
  * adds the head or a single next layer, {@code stage(List<LayerEntry>)}
  * adds a parallel layer. The builder decorates types, creates the stage
@@ -30,15 +30,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * one engine2 task per element (x10 each) -&gt; [90, 100, 110]; the demo sums
  * the joined stage2 results (300).
  *
- * <p>Scenario 4 — nested chain as a stage engine:
- * 5 -[engine1 x2]-> 10 -[sub-chain engine2 x10]-> 100 -[engine4 +1000]-> 1100,
- * and a leaf side branch engine3 (+100) receiving the same 10 -> 110.
- * Only the engine2 branch continues deeper; engine3 is a leaf.
- *
  * <p>Scenario 3 — parallel next layer, one branch a sub-chain:
  * 5 -[engine1 x2]-> 10; branch A (sub-chain) expands [10, 20] into
  * engine2 (x10 -&gt; [100, 200]) then engine4 (+1000 -&gt; [1100, 1200]);
  * branch B expands [10] to leaf engine3 (+100 -&gt; [110]).
+ *
+ * <p>Scenario 4 — nested chain as a stage engine:
+ * 5 -[engine1 x2]-> 10 -[sub-chain engine2 x10]-> 100 -[engine4 +1000]-> 1100,
+ * and a leaf side branch engine3 (+100) receiving the same 10 -> 110.
+ * Only the engine2 branch continues deeper; engine3 is a leaf.
  */
 public final class ChainDemoApp {
 
