@@ -41,4 +41,16 @@ class ChainDemoTest {
         assertTrue(out.contains("stage2=[100, 200]"), out);
         assertTrue(out.contains("stage3=[1010] sum=1310"), out);
     }
+
+    @Test
+    void nestedSubChainAsStageEngine() {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        int out = ChainDemoApp.runNestedChain(new PrintStream(buffer, true, StandardCharsets.UTF_8));
+        assertEquals(1100, out);
+        String text = buffer.toString(StandardCharsets.UTF_8);
+        assertTrue(text.contains("stage1=10"), text);
+        assertTrue(text.contains("subchain-e2=[100]"), text);
+        assertTrue(text.contains("e4=1100"), text);
+        assertTrue(text.contains("side-e3=[110]"), text);
+    }
 }
