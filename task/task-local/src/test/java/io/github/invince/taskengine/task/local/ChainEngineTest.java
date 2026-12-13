@@ -10,6 +10,8 @@ import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.chain.ChainEngine;
+import io.github.invince.taskengine.chain.NextEdge;
+import io.github.invince.taskengine.chain.Stage;
 import io.github.invince.taskengine.chain.ChainTypes;
 import io.github.invince.taskengine.model.SpawnMode;
 import java.time.Duration;
@@ -366,5 +368,56 @@ class ChainEngineTest {
         Thread.sleep(300);
         assertTrue(auditReceived.isEmpty(), "downstream must never start after cancel");
         assertEquals(false, chain.cancel("no-such-chain"));
+    }
+
+    @Test
+    void unifiedStageModelMainPlusSideEdges() throws Exception {
+        List<String> notifyReceived = new CopyOnWriteArrayList<>();
+        List<String> smsReceived = new CopyOnWriteArrayList<>();
+
+        var notify = TaskType.of("uni.notify", String.class, String.class,
+                (in, ctx) -> { notifyReceived.add(in); return "noted"; });
+        var sms = TaskType.of("uni.sms", String.class, String.class,
+                (in, ctx) -> { smsReceived.add(in); return "sent"; });
+        var deliverPlain = TaskType.of("uni.deliver", String.class, String.class,
+                (in, ctx) -> "delivered:" + in);
+        var orderPlain = TaskType.of("uni.order", String.class, String.class,
+                (in, ctx) -> "processed:" + in);
+
+        var notifyEngine = LocalTaskEngines.local(config("uni-notify"), HandlerRegistry.of(notify));
+        var smsEngine = LocalTaskEngines.local(config("uni-sms"), HandlerRegistry.of(sms));
+
+        var deliverDecorated = ChainTypes.stage(deliverPlain,
+                List.of(NextEdge.notify(smsEngine, sms, r -> "sms:" + r)));
+        var deliverEngine = LocalTaskEngines.local(config("uni-deliver"), HandlerRegistry.of(deliverDecorated));
+
+        var orderEdges = List.of(
+                NextEdge.main(deliverEngine, deliverPlain, r -> "deliver-for:" + r),
+                NextEdge.notify(notifyEngine, notify, r -> "notify:" + r));
+        var orderDecorated = ChainTypes.stage(orderPlain, orderEdges);
+        var orderEngine = LocalTaskEngines.local(config("uni-order"), HandlerRegistry.of(orderDecorated));
+
+        manager = EngineManager.builder()
+                .engine("uni-order", orderEngine)
+                .engine("uni-deliver", deliverEngine)
+                .engine("uni-notify", notifyEngine)
+                .engine("uni-sms", smsEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(new Stage<>(orderEngine, orderDecorated, orderEdges))
+                .stage(new Stage<>(deliverEngine, deliverDecorated,
+                        List.of(NextEdge.notify(smsEngine, sms, r -> "sms:" + r))))
+                .stage(new Stage<>(notifyEngine, notify, List.of()))
+                .stage(new Stage<>(smsEngine, sms, List.of()))
+                .build();
+
+        var started = chain.startChain(orderPlain, "A1");
+        var result = chain.join(started.chainId(), Duration.ofSeconds(10));
+        assertEquals(false, result.timedOut());
+        assertEquals(4, result.stages().size());
+        assertEquals(List.of("notify:processed:A1"), notifyReceived);
+        assertEquals(List.of("sms:delivered:deliver-for:processed:A1"), smsReceived);
     }
 }

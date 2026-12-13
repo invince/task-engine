@@ -44,7 +44,7 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | task-local | `WorkerPullBehaviorTest` | 4 | EAGER pre-pull, LAZY PERMANENT pull-on-demand with idle reuse, LAZY ONESHOT one task per slot then exit, explicit requestWorker bootstrap |
 | task-local | `RoutedEngineTest` | 6 | Routing rule hit, fallback, explain does not submit, decision landed in the ledger (target-backend TaskRecord), duplicate ruleId rejection, predicate exception aborts submit |
 | task-local | `OutboxTest` | 5 | Handler enqueue delivered as notification task, onSuccess/onFailure hook enqueue, retry-attempt entries discarded (exactly-once at terminal) |
-| task-local | `ChainEngineTest` | 9 | Three-stage chain across three single-type engines via outbox continuation hooks (order→notify→audit, payload mapping per link), duplicate stage and unknown type rejection |
+| task-local | `ChainEngineTest` | 10 | Three-stage chain across three single-type engines via outbox continuation hooks (order→notify→audit, payload mapping per link), duplicate stage and unknown type rejection |
 | worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn deduplication by idempotency key, list drains after stop-interruption (including list/stats mapping) |
 | task-redis | `RedisEngineTest` | 4 | submit/join (Streams+Lua), retry delayed promotion (ZSET+HASH→stream), projection snapshot takes only the target task, fingerprint monotonic write rule |
 | task-redis | `OutboxRedisTest` | 1 | Outbox entry persisted via Lua RPUSH in the succeed plan, relay delivers notification task, pending drains after mark-sent |
@@ -54,7 +54,7 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
 | demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
 
-Total 91 test methods, 96 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 92 test methods, 97 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 

@@ -214,8 +214,10 @@ public final class ChainEngine {
     }
 
     public static final class Builder {
+        private record EdgeBind(String fromTypeId, String toTypeId, TaskEngine target) {}
+
         private final Map<String, TaskEngine> stageEngines = new LinkedHashMap<>();
-        private final List<String[]> links = new ArrayList<>();
+        private final List<EdgeBind> links = new ArrayList<>();
 
         /** Register the engine serving {@code type} (one stage = one type = one engine). */
         public Builder stage(TaskType<?, ?> type, TaskEngine engine) {
@@ -239,7 +241,22 @@ public final class ChainEngine {
         public Builder then(TaskType<?, ?> from, TaskType<?, ?> to) {
             Objects.requireNonNull(from, "from");
             Objects.requireNonNull(to, "to");
-            links.add(new String[]{from.id(), to.id()});
+            links.add(new EdgeBind(from.id(), to.id(), null));
+            return this;
+        }
+
+        /**
+         * Register a full {@link Stage} declaration: its engine/type plus
+         * outgoing edges. At build time the source engine binds each edge's
+         * next type to the edge's target engine (validated against the
+         * target registry when it is a standard engine).
+         */
+        public Builder stage(Stage<?, ?> stage) {
+            Objects.requireNonNull(stage, "stage");
+            stage(stage.type(), stage.engine());
+            for (NextEdge edge : stage.next()) {
+                links.add(new EdgeBind(stage.type().id(), edge.nextType().id(), edge.target()));
+            }
             return this;
         }
 
@@ -247,14 +264,19 @@ public final class ChainEngine {
             if (stageEngines.isEmpty()) {
                 throw new IllegalStateException("chain needs at least one stage");
             }
-            for (String[] link : links) {
-                var source = stageEngines.get(link[0]);
-                var target = stageEngines.get(link[1]);
+            for (EdgeBind link : links) {
+                var source = stageEngines.get(link.fromTypeId());
+                var target = link.target() != null ? link.target() : stageEngines.get(link.toTypeId());
                 if (source == null || target == null) {
                     throw new IllegalStateException("chain link references unregistered stage: "
-                            + link[0] + " -> " + link[1]);
+                            + link.fromTypeId() + " -> " + link.toTypeId());
                 }
-                source.bindOutboxTarget(link[1], target);
+                if (target instanceof EngineImpl targetImpl
+                        && !targetImpl.hasType(link.toTypeId())) {
+                    throw new IllegalStateException("chain edge target type not registered on target engine: "
+                            + link.toTypeId());
+                }
+                source.bindOutboxTarget(link.toTypeId(), target);
             }
             return new ChainEngine(Map.copyOf(stageEngines));
         }

@@ -135,6 +135,9 @@ public final class EngineImpl implements TaskEngine {
 
     // --- accessors used by the worker loop ---
     HandlerRegistry registry() { return registry; }
+
+    /** Whether this engine has the given task type registered. */
+    public boolean hasType(String typeId) { return registry.typeIds().contains(typeId); }
     Codec codec() { return codec; }
     TaskBroker broker() { return backend.broker(); }
     ForkLedger ledger() { return backend.ledger(); }

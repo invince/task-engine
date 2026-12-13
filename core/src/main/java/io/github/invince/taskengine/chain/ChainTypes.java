@@ -101,4 +101,38 @@ public final class ChainTypes {
         return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
                 type.retryPolicy(), type.defaultTimeout(), hooks);
     }
+
+    /**
+     * Build the decorated stage type from its outgoing edges: one terminal
+     * hook per edge applies the edge mapper to this stage's result and
+     * enqueues onto the bound target engine (binding is wired by
+     * {@code ChainEngine} from the same edge list — see {@link Stage}).
+     * Mapper result {@link Iterable} expands to many next tasks, anything
+     * else is a single next input; null elements are skipped.
+     */
+    @SuppressWarnings("unchecked")
+    public static <I, O> TaskType<I, O> stage(TaskType<I, O> type, List<NextEdge> edges) {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(edges, "edges");
+        List<TaskLifecycle> hooks = new ArrayList<>(type.lifecycle());
+        for (NextEdge edge : edges) {
+            hooks.add(new TaskLifecycle() {
+                @Override
+                public void onOutboxSuccess(TaskContext ctx, Object result) {
+                    Object mapped = edge.mapper().apply(result);
+                    if (mapped instanceof Iterable<?> inputs) {
+                        for (Object input : inputs) {
+                            if (input != null) {
+                                ctx.outbox().enqueue((TaskType<Object, Object>) edge.nextType(), input);
+                            }
+                        }
+                    } else if (mapped != null) {
+                        ctx.outbox().enqueue((TaskType<Object, Object>) edge.nextType(), mapped);
+                    }
+                }
+            });
+        }
+        return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
+                type.retryPolicy(), type.defaultTimeout(), hooks);
+    }
 }
