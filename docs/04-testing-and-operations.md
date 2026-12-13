@@ -114,6 +114,8 @@ worker.lease.reclaimed          counter   {queue}
 - The envelope carries the W3C `traceparent`; the worker creates the corresponding span (the OpenTelemetry adapter is optional).
 - Do not print payload/result verbatim; when troubleshooting, print length, type, and hash instead.
 
+> **Admin endpoint**: the `task-engine-admin` module registers a read-only Actuator endpoint (`taskengine`): `GET /actuator/taskengine` lists engine views, `/actuator/taskengine/engine/{name}` one engine, `/actuator/taskengine/deadLetters/{name}?limit=` dead letters, `/actuator/taskengine/fork/{name}/{forkId}` fork snapshot + results. No mutating operations exist there; exposure follows standard actuator management configuration (`management.endpoints.web.exposure.include=taskengine`, web app required).
+
 ## 3. Operations runbook essentials
 
 ### 3.1 Deployment shapes

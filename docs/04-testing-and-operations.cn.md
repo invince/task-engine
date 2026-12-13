@@ -115,6 +115,8 @@ worker.lease.reclaimed          counter   {queue}
 - envelope 携带 W3C `traceparent`；worker 创建对应 span（OpenTelemetry 适配器可选）。
 - 不打印 payload/result 原文；需要排查时打印长度、类型、hash。
 
+> **Admin 端点**：`task-engine-admin` 模块注册一个只读 Actuator 端点（`taskengine`）：`GET /actuator/taskengine` 列引擎视图、`/actuator/taskengine/engine/{name}` 单引擎、`/actuator/taskengine/deadLetters/{name}?limit=` 死信、`/actuator/taskengine/fork/{name}/{forkId}` fork 快照+结果。该端点无写操作；暴露遵循标准 actuator 管理配置（`management.endpoints.web.exposure.include=taskengine`，需要 web 应用）。
+
 ## 3. 运维手册要点
 
 ### 3.1 部署形态
