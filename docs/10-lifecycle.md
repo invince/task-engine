@@ -204,6 +204,40 @@ public void onSuccess(TaskContext ctx, Object result) {
 - After successful submission, a relay delivers it, at-least-once; consumers are idempotent by `taskId`;
 - Same queue/same slot can `XADD` directly in the terminal-state script, introducing no extra external MQ.
 
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as Handler / onSuccess hook (worker thread)
+    participant C as TaskContextImpl collector (in-memory list)
+    participant L as LedgerPolicy (plan builder)
+    participant B as Backend (atomic apply)
+    participant R as Outbox relay (EngineImpl thread)
+    participant N as Notification task (own fork)
+
+    H->>C: ctx.outbox().enqueue(NOTIFY, payload)
+    Note over C: entries sit in the in-memory list only;<br/>crash here loses them (task redelivers)
+    H->>L: Worker drains list into onSucceed / onFail
+    L->>L: plan = [SetTask terminal, AppendResult/WriteDeadLetter,<br/>UpdateFork, AppendOutbox x N]
+    L->>B: apply(plan) — one atomic unit
+    Note over B: local: same fork lock&nbsp;&nbsp;|&nbsp;&nbsp;Redis: same Lua script<br/>(terminal state + RPUSH outbox list together)
+    loop every outboxPollInterval (default 200ms)
+        R->>B: pollOutbox(16)
+        B-->>R: pending entries (oldest first)
+        R->>N: fork.submit(type, payload), entryId as idempotencyKey,<br/>tags outbox.entryId / outbox.sourceTaskId, then seal
+        R->>B: markOutboxSent(entryId) — removes from pending list
+    end
+    N->>N: handler executes with payload + tags;<br/>consumer dedupes on entryId (at-least-once)
+```
+
+What happens after an entry lands in the list:
+
+1. **Drain at terminal**: `Worker` calls the terminal lifecycle hooks first, then drains the collector into `ledger.onSucceed/onFail`, which merges `AppendOutbox` mutations into the terminal `TransitionPlan`.
+2. **Atomic persist**: the backend applies the whole plan or nothing — local backend appends to its in-memory outbox list under the fork lock; Redis `RPUSH`es the encoded entry onto the queue's outbox list inside the same Lua script as the terminal writes. A crash before apply loses both the terminal state and the entries (the delivery redelivers and re-executes); a crash after apply loses neither.
+3. **Relay**: a scheduled thread inside every started engine polls `pollOutbox(16)` every `outboxPollInterval` (default 200 ms). For each entry it looks up the type in this engine's registry and submits it as a notification task in its own fork (entryId as idempotency key, source linkage in tags), seals, and only then calls `markOutboxSent`.
+4. **Crash window**: crashing between the notification submit and `markOutboxSent` redelivers the entry with the same entryId — at-least-once, consumers dedupe on entryId.
+5. **Discards**: entries collected during an attempt that ends in retry or cancellation are dropped with the collector (the re-executed attempt re-enqueues); entries whose type is not registered on the relaying engine are logged and dropped to avoid a poison spin loop.
+
+
 ### 6.3 External MQ: transactional outbox + relay
 
 - The terminal state and the outbox row are written in the same database transaction;

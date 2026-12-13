@@ -204,6 +204,40 @@ public void onSuccess(TaskContext ctx, Object result) {
 - 提交成功后由 relay 投递，至少一次；消费者用 `taskId` 幂等；
 - 同队列/同 slot 可以直接在终态脚本里 `XADD`，不额外引入外部 MQ。
 
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as Handler / onSuccess 钩子（worker 线程）
+    participant C as TaskContextImpl 收集器（内存 list）
+    participant L as LedgerPolicy（plan 构建）
+    participant B as 后端（原子 apply）
+    participant R as Outbox relay（EngineImpl 线程）
+    participant N as 通知任务（独立 fork）
+
+    H->>C: ctx.outbox().enqueue(NOTIFY, payload)
+    Note over C: 条目只在内存 list 里；<br/>此处崩溃即丢失（任务会重投再执行）
+    H->>L: Worker 在终态前 drain list 并入 onSucceed / onFail
+    L->>L: plan = [SetTask 终态, AppendResult/WriteDeadLetter,<br/>UpdateFork, AppendOutbox x N]
+    L->>B: apply(plan) — 一个原子单元
+    Note over B: 本地：同一 fork 锁&nbsp;&nbsp;|&nbsp;&nbsp;Redis：同一段 Lua<br/>（终态写入 + RPUSH outbox list 一起）
+    loop 每 outboxPollInterval（默认 200ms）
+        R->>B: pollOutbox(16)
+        B-->>R: pending 条目（最旧优先）
+        R->>N: fork.submit(type, payload)，entryId 作幂等键，<br/>tags 带 outbox.entryId / outbox.sourceTaskId，seal
+        R->>B: markOutboxSent(entryId) — 从 pending 列表移除
+    end
+    N->>N: handler 拿 payload + tags 执行；<br/>消费方按 entryId 去重（at-least-once）
+```
+
+条目进入 list 之后的处理链：
+
+1. **终态 drain**：`Worker` 先跑终态钩子，再把收集器交给 `ledger.onSucceed/onFail`，以 `AppendOutbox` mutation 并入终态 `TransitionPlan`；
+2. **原子落账**：后端整批 apply 或全不 apply——本地在 fork 锁内往内存 outbox 列表追加，Redis 在与终态写入同一段 Lua 里把编码后的条目 `RPUSH` 到本队列的 outbox 列表。apply 前崩溃 = 终态和条目一起丢（投递重执行）；apply 后崩溃 = 两者都在；
+3. **Relay 投递**：每个已启动引擎内部的定时线程每 `outboxPollInterval`（默认 200ms）调 `pollOutbox(16)`；逐条按本引擎 registry 查到 type 后提交为独立 fork 的通知任务（entryId 幂等键 + 源链路 tags），seal 之后才 `markOutboxSent`；
+4. **崩溃窗口**：通知 submit 之后、`markOutboxSent` 之前崩溃 → 同一 entryId 重投（at-least-once，消费方按 entryId 去重）；
+5. **丢弃规则**：重试/取消尝试中收集的条目随收集器丢弃（重执行会重新 enqueue）；type 未在本引擎注册的条目记 error 日志后丢弃，避免毒丸死循环。
+
+
 ### 6.3 外部 MQ：事务性 outbox + relay
 
 - 终态和 outbox 行写在同一数据库事务；
