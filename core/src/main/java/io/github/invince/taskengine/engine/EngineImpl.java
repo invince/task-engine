@@ -29,6 +29,11 @@ import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
+import io.github.invince.taskengine.model.TaskError;
+import io.github.invince.taskengine.spi.EncodedResult;
+import io.github.invince.taskengine.model.ForkSnapshot;
+import io.github.invince.taskengine.api.OutboxDeliveryListener;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -57,6 +62,37 @@ public final class EngineImpl implements TaskEngine {
     private ScheduledExecutorService renewer;
     private ScheduledExecutorService outboxRelay;
     private final Map<String, TaskEngine> outboxTargets = new ConcurrentHashMap<>();
+    private volatile OutboxDeliveryListener outboxDeliveryListener;
+
+    /** Optional observability hook invoked after relay submits a notification task. */
+    public void setOutboxDeliveryListener(OutboxDeliveryListener listener) {
+        this.outboxDeliveryListener = listener;
+    }
+
+    /** Full fork snapshot (join polling / status inspection). */
+    public ForkSnapshot snapshotFork(ForkId forkId) {
+        return ledger().snapshot(forkId);
+    }
+
+    /** Decoded results recorded for a fork, in sequence order. */
+    public List<EncodedResult> forkResults(ForkId forkId) {
+        return ledger().results(forkId, 0, 100_000);
+    }
+
+    /** Snapshot of pending outbox entries (chain join/cancel bookkeeping). */
+    public List<OutboxEntry> pollOutboxEntries(int limit) {
+        return backend.taskOps().pollOutbox(limit);
+    }
+
+    /** Discard pending outbox entries by id without delivering them. */
+    public void discardOutboxEntries(java.util.Collection<String> entryIds) {
+        backend.taskOps().markOutboxSent(entryIds);
+    }
+
+    /** Cancel a fork by id (chain cascade cancel); false when already terminal/unknown. */
+    public boolean cancelFork(ForkId forkId, String reason) {
+        return ledger().cancel(forkId, TaskError.of(new IllegalStateException(reason), false));
+    }
 
     /**
      * Bind the delivery target for one outbox type: entries of this type are
@@ -262,15 +298,22 @@ public final class EngineImpl implements TaskEngine {
             return;
         }
         var fork = target.fork(ForkOptions.defaults("outbox:" + entry.typeId()));
+        var tags = new HashMap<>(Map.of(
+                "outbox.entryId", entry.entryId(),
+                "outbox.sourceTaskId", entry.sourceTask().value(),
+                "outbox.sourceForkId", entry.sourceFork().value()));
+        if (entry.chainId() != null) tags.put("chain.id", entry.chainId());
         var options = TaskOptions.builder()
                 .idempotencyKey(entry.entryId())
-                .tags(Map.of(
-                        "outbox.entryId", entry.entryId(),
-                        "outbox.sourceTaskId", entry.sourceTask().value(),
-                        "outbox.sourceForkId", entry.sourceFork().value()))
+                .tags(tags)
                 .build();
-        fork.submit(type, entry.payload(), options);
+        var submitted = fork.submit(type, entry.payload(), options);
         fork.seal();
+        var listener = outboxDeliveryListener;
+        if (listener != null) {
+            try { listener.onDelivered(entry, target, submitted); }
+            catch (RuntimeException e) { log.warn("outbox delivery listener failed entryId={}", entry.entryId(), e); }
+        }
         backend.taskOps().markOutboxSent(List.of(entry.entryId()));
     }
 

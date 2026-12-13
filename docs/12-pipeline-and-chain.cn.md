@@ -4,7 +4,7 @@
 > 它解决的不是“数据怎么从 A 变到 B”（那是业务 mapper 的事），而是
 > **上一阶段终态落盘后，谁来自动派发下一阶段、根 join 归谁管、失败归谁算**。
 
-> **实现状态**：最小子集已落在 core 的 `chain.ChainEngine` + `chain.ChainTypes.continuesTo`（stage→engine 映射负责入口派发；续链经 outbox 终态钩子登记、源引擎 relay 投到绑定目标引擎）。扇出由同一 stage 上组合多条续链表达（主链边 + 副作用通知边，装配时按类型绑目标引擎，见 `ChainEngine.Builder.link`），并支持一对多映射（`ChainTypes.continuesToMany`：本阶段结果展开为下一阶段输入列表，每元素一个任务；空列表即无续链；`continuesTo` 是 1:1 简化版）。下文完整 pipeline 模块（Stage 记录、root join 归属、失败归属语义）仍为可选/未来项。
+> **实现状态**：最小子集已落在 core 的 `chain.ChainEngine` + `chain.ChainTypes.continuesTo`（stage→engine 映射负责入口派发；续链经 outbox 终态钩子登记、源引擎 relay 投到绑定目标引擎）。扇出由同一 stage 上组合多条续链表达（主链边 + 副作用通知边，装配时按类型绑目标引擎，见 `ChainEngine.Builder.link`），并支持一对多映射（`ChainTypes.continuesToMany`：本阶段结果展开为下一阶段输入列表，每元素一个任务；空列表即无续链；`continuesTo` 是 1:1 简化版）。级联 join/cancel 已在 JVM 内落地（`ChainEngine.startChain/join/gather/cancel`：chain id 随续链条目传播、stage fork 经 delivery listener 登记、join 逐段等待、cancel 先销 pending 条目再取消已登记 fork）。下文完整 pipeline 模块（Stage 记录、后端持久化的跨进程链注册表、失败归属语义）仍为可选/未来项。
 
 ## 1. 什么时候用
 

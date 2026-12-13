@@ -67,7 +67,8 @@ final class TaskContextImpl implements TaskContext {
                     throw new IllegalArgumentException("outbox type not registered on target engine: " + type.id());
                 }
                 outboxCollected.add(new OutboxEntry(
-                        UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now()));
+                        UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now(),
+                        tags.get("chain.id")));
             }
         };
     }

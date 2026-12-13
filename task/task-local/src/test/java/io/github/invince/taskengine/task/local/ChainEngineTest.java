@@ -14,6 +14,11 @@ import io.github.invince.taskengine.chain.ChainTypes;
 import io.github.invince.taskengine.model.SpawnMode;
 import java.time.Duration;
 import java.util.List;
+import io.github.invince.taskengine.model.ForkState;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
@@ -82,8 +87,8 @@ class ChainEngineTest {
                 .stage(orderPlain, orderEngine)
                 .stage(notifyPlain, notifyEngine)
                 .stage(auditType, auditEngine)
-                .link(orderPlain, notifyPlain)
-                .link(notifyPlain, auditType)
+                .then(orderPlain, notifyPlain)
+                .then(notifyPlain, auditType)
                 .build();
 
         var ref = chain.dispatch(orderPlain, "A1");
@@ -144,9 +149,9 @@ class ChainEngineTest {
                 .stage(deliverPlain, deliverEngine)
                 .stage(notify, notifyEngine)
                 .stage(sms, smsEngine)
-                .link(orderPlain, deliverPlain)
-                .link(orderPlain, notify)
-                .link(deliverPlain, sms)
+                .then(orderPlain, deliverPlain)
+                .then(orderPlain, notify)
+                .then(deliverPlain, sms)
                 .build();
 
         chain.dispatch(orderPlain, "A1");
@@ -178,7 +183,7 @@ class ChainEngineTest {
         var chain = ChainEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(compensate, compEngine)
-                .link(orderPlain, compensate)
+                .then(orderPlain, compensate)
                 .build();
 
         chain.dispatch(orderPlain, "A1");
@@ -207,12 +212,12 @@ class ChainEngineTest {
         var chain = ChainEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(item, itemEngine)
-                .link(orderPlain, item)
+                .then(orderPlain, item)
                 .build();
 
         chain.dispatch(orderPlain, "A1");
         awaitTrue("all expanded items delivered", () -> items.size() == 3);
-        assertEquals(java.util.Set.of("item1:A1", "item2:A1", "item3:A1"), new java.util.HashSet<>(items));
+        assertEquals(Set.of("item1:A1", "item2:A1", "item3:A1"), new HashSet<>(items));
     }
 
     @Test
@@ -235,11 +240,131 @@ class ChainEngineTest {
         var chain = ChainEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(item, itemEngine)
-                .link(orderPlain, item)
+                .then(orderPlain, item)
                 .build();
 
         chain.dispatch(orderPlain, "A1");
         Thread.sleep(500);
         assertTrue(items.isEmpty(), "empty expansion must not deliver anything");
+    }
+
+    @Test
+    void startChainJoinCascadesAndGathers() throws Exception {
+        var notifyPlain = TaskType.of("chain.notify", String.class, String.class,
+                (in, ctx) -> "noted:" + in);
+        var notifyChained = ChainTypes.continuesTo(notifyPlain, auditType, r -> r);
+        var orderPlain = TaskType.of("chain.order", String.class, String.class,
+                (in, ctx) -> "processed:" + in);
+        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain, r -> "stage2:" + r);
+
+        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
+        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyChained));
+        var auditEngine = LocalTaskEngines.local(config(AUDIT_Q), HandlerRegistry.of(auditType));
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, orderEngine)
+                .engine(NOTIFY_Q, notifyEngine)
+                .engine(AUDIT_Q, auditEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(notifyPlain, notifyEngine)
+                .stage(auditType, auditEngine)
+                .then(orderPlain, notifyPlain)
+                .then(notifyPlain, auditType)
+                .build();
+
+        var started = chain.startChain(orderPlain, "A1");
+        var result = chain.join(started.chainId(), Duration.ofSeconds(10));
+        assertEquals(false, result.timedOut());
+        assertEquals(3, result.stages().size());
+        assertEquals(List.of("processed:A1"), result.stages().get(0).results());
+        assertEquals(List.of("noted:stage2:processed:A1"), result.stages().get(1).results());
+        assertEquals(List.of("audited"), result.stages().get(2).results());
+
+        String gathered = chain.gather(started.chainId(), Duration.ofSeconds(5),
+                r -> r.stages().stream().map(s -> String.valueOf(s.results())).reduce("", (a, b) -> a + b));
+        assertTrue(gathered.contains("noted:stage2:processed:A1"));
+    }
+
+    @Test
+    void joinTimesOutWithPartialStages() throws Exception {
+        var auditEntered = new CountDownLatch(1);
+        var releaseAudit = new CountDownLatch(1);
+        var slowAudit = TaskType.of("chain.audit", String.class, String.class, (in, ctx) -> {
+            auditEntered.countDown();
+            releaseAudit.await(10, TimeUnit.SECONDS);
+            return "audited";
+        });
+        var orderPlain = TaskType.of("chain.order", String.class, String.class,
+                (in, ctx) -> "processed:" + in);
+        var orderChained = ChainTypes.continuesTo(orderPlain, slowAudit, r -> r);
+
+        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
+        var auditEngine = LocalTaskEngines.local(config(AUDIT_Q), HandlerRegistry.of(slowAudit));
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, orderEngine)
+                .engine(AUDIT_Q, auditEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(slowAudit, auditEngine)
+                .then(orderPlain, slowAudit)
+                .build();
+
+        var started = chain.startChain(orderPlain, "A1");
+        assertTrue(auditEntered.await(5, TimeUnit.SECONDS));
+        var partial = chain.join(started.chainId(), Duration.ofMillis(150));
+        assertEquals(true, partial.timedOut());
+        assertEquals(1, partial.stages().size());
+
+        releaseAudit.countDown();
+        var complete = chain.join(started.chainId(), Duration.ofSeconds(10));
+        assertEquals(false, complete.timedOut());
+        assertEquals(2, complete.stages().size());
+    }
+
+    @Test
+    void cancelCascadeStopsDownstream() throws Exception {
+        var orderEntered = new CountDownLatch(1);
+        var releaseOrder = new CountDownLatch(1);
+        var notifyPlain = TaskType.of("chain.notify", String.class, String.class,
+                (in, ctx) -> "noted:" + in);
+        var orderPlain = TaskType.of("chain.order", String.class, String.class, (in, ctx) -> {
+            orderEntered.countDown();
+            releaseOrder.await(10, TimeUnit.SECONDS);
+            return "processed:" + in;
+        });
+        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain, r -> r);
+
+        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
+        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyPlain));
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, orderEngine)
+                .engine(NOTIFY_Q, notifyEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(notifyPlain, notifyEngine)
+                .then(orderPlain, notifyPlain)
+                .build();
+
+        var started = chain.startChain(orderPlain, "A1");
+        assertTrue(orderEntered.await(5, TimeUnit.SECONDS));
+        assertEquals(true, chain.cancel(started.chainId()));
+        releaseOrder.countDown();
+
+        var result = chain.join(started.chainId(), Duration.ofSeconds(10));
+        assertEquals(false, result.timedOut());
+        assertEquals(1, result.stages().size());
+        assertEquals(ForkState.CANCELLED, result.stages().get(0).state());
+        Thread.sleep(300);
+        assertTrue(auditReceived.isEmpty(), "downstream must never start after cancel");
+        assertEquals(false, chain.cancel("no-such-chain"));
     }
 }

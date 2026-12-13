@@ -11,7 +11,13 @@ import java.util.Objects;
  * binding (see EngineImpl.bindOutboxTarget), not carried by the entry.
  */
 public record OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
-                          String typeId, Object payload, Instant createdAt) {
+                          String typeId, Object payload, Instant createdAt, String chainId) {
+
+    /** Entry without chain correlation (plain notification). */
+    public OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
+                       String typeId, Object payload, Instant createdAt) {
+        this(entryId, sourceTask, sourceFork, typeId, payload, createdAt, null);
+    }
     public OutboxEntry {
         Objects.requireNonNull(entryId, "entryId");
         Objects.requireNonNull(sourceTask, "sourceTask");
