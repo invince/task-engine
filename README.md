@@ -2,7 +2,7 @@
 
 [中文](README.cn.md)
 
-> Status: design frozen; M1 code (core + local backends) is implemented.
+> Status: M1–M3 implemented (core/local/Redis/K8s/starter, routing, lifecycle, outbox, chain, DLQ read API, Actuator + admin, TCK/chaos/perf baseline); see `docs/14` for the test inventory.
 >
 > Goal: build around the **fork / join** model a
 > **local implementation** and a **distributed implementation** that share one API, one semantics, and one contract test suite.

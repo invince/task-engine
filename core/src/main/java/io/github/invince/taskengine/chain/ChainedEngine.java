@@ -84,6 +84,7 @@ public final class ChainedEngine implements TaskEngine {
         }
     }
 
+    /** Create a builder for the chain topology (stages + edges). */
     public static Builder builder() {
         return new Builder();
     }
@@ -714,6 +715,7 @@ public final class ChainedEngine implements TaskEngine {
             return this;
         }
 
+        /** Validate the topology, bind edges, and build the reusable chained engine. */
         public ChainedEngine build() {
             if (!decls.isEmpty()) {
                 return buildFromDecls();

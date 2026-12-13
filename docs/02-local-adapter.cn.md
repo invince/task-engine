@@ -203,6 +203,9 @@ fork.cancel()
 
 ## 7. 配置
 
+> **实现状态**：`LocalBackendConfig`（有界容量/入队策略）尚未接线为配置对象；ready lane 目前无界。§8 的有界队列死锁分析待其落地后生效。
+
+
 ```java
 public record LocalBackendConfig(
         int queueCapacity,            // <= 0 表示无界

@@ -34,9 +34,15 @@ public interface TaskLifecycle {
 
     default void onSuccess(TaskContext ctx, Object result) {}
 
+    /** 终态 outbox 收集点（成功路径）：必须送达的通知在此经 ctx.outbox() 登记。 */
+    default void onOutboxSuccess(TaskContext ctx, Object result) {}
+
     default void onRetry(TaskContext ctx, Throwable error, int nextAttempt) {}
 
     default void onFailure(TaskContext ctx, Throwable error) {}
+
+    /** 终态 outbox 收集点（失败路径）：见 onOutboxSuccess 的原子性契约。 */
+    default void onOutboxFailure(TaskContext ctx, Throwable error) {}
 
     default void onCancelled(TaskContext ctx) {}
 

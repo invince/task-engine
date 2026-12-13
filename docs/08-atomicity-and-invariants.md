@@ -23,7 +23,7 @@
 | A11 | Delayed-retry write | Delayed copy (dueAt + payload) persisted before acking the original message | `apply` writes the delayed queue | Single Lua (ZADD + HSET) |
 | A12 | Delayed-retry promotion | Take from ZSET/HASH → back to stream, promoted exactly once | `DelayQueue` single consumer | Single Lua |
 | A13 | Dead letter | `onFail` + write DLQ + ack | Written to DLQ inside the same `apply` lock | Single Lua (terminal state + DLQ) |
-| A14 | reclaim | Ownership transfer + re-judged by `onStart`; exceeding maxDeliveries goes to dead letter | reaper | `XAUTOCLAIM` + `apply` |
+| A14 | reclaim | Ownership transfer + re-judged by `onStart`; exceeding maxDeliveries goes to dead letter *(knob not yet read on the claim path; wire or remove — pending)* | reaper | `XAUTOCLAIM` + `apply` |
 | A15 | join | **Subscribe before reading the snapshot**; events or polling afterward | `settled` future | SUBSCRIBE + snapshot + poll |
 | A16 | Result retention cleanup | Cleanup and join reads must not interleave into "read a half-expired result" | TTL cleaner lock | TTL/script, join reads a snapshot |
 | A17 | Lifecycle hooks | Executed after the ledger terminal state is written, before ack; exceptions isolated, terminal state unchanged | Called outside the lock | Called outside the script |

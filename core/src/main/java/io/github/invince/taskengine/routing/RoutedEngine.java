@@ -42,6 +42,7 @@ public final class RoutedEngine implements TaskDispatcher {
         this.fallback = fallback;
     }
 
+    /** Create a builder; a fallback engine is mandatory (see {@link Builder#fallback}). */
     public static Builder builder() {
         return new Builder();
     }
@@ -70,6 +71,7 @@ public final class RoutedEngine implements TaskDispatcher {
         return explain(type, input, TaskOptions.defaults());
     }
 
+    /** Evaluate routing for one input without submitting anything. */
     public <I, O> RouteDecision explain(TaskType<I, O> type, I input, TaskOptions options) {
         return evaluate(type, input, optionsOf(options)).decision();
     }
@@ -79,6 +81,7 @@ public final class RoutedEngine implements TaskDispatcher {
         return dispatch(type, input, TaskOptions.defaults());
     }
 
+    /** Evaluate rules in registration order (first match wins, else fallback) and submit to the target engine. */
     public <I, O> TaskRef dispatch(TaskType<I, O> type, I input, TaskOptions options) {
         var ev = evaluate(type, input, optionsOf(options));
         Fork<O> fork = ev.target().fork(ForkOptions.defaults("routed:" + type.id()));
@@ -92,6 +95,7 @@ public final class RoutedEngine implements TaskDispatcher {
         return call(type, input, timeout, TaskOptions.defaults());
     }
 
+    /** Route one task and wait for its single result on the target engine. */
     public <I, O> O call(TaskType<I, O> type, I input, Duration timeout, TaskOptions options) {
         var ev = evaluate(type, input, optionsOf(options));
         Fork<O> fork = ev.target().fork(ForkOptions.defaults("routed-call:" + type.id()));
@@ -143,6 +147,7 @@ public final class RoutedEngine implements TaskDispatcher {
             return this;
         }
 
+        /** Validate (fallback present, unique rule ids) and build the router. */
         public RoutedEngine build() {
             if (fallback == null) {
                 throw new IllegalStateException("fallback engine is required");

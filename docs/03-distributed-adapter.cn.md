@@ -372,7 +372,7 @@ XAUTOCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId>
 ```
 
 - 被 reclaim 的消息排入本 worker；delivery count 增加；`onStart` 用 attempt fencing。
-- 若 delivery count 超过 `maxDeliveries`：`StandardForkLedger.onFail` 生成失败 plan，
+- 若 delivery count 超过 `maxDeliveries`：`StandardForkLedger.onFail` 生成失败 plan，*（状态：旋钮已在 `RedisBackendConfig` 中存在但 claim 路径尚未读取——接线或删除待定，见 `08` A14）*
   `apply` 写 DLQ + 计数，然后 `XACK`。
 - 不需要手动恢复 API。
 

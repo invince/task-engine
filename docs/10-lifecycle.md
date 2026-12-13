@@ -34,9 +34,15 @@ public interface TaskLifecycle {
 
     default void onSuccess(TaskContext ctx, Object result) {}
 
+    /** Terminal outbox collection point (success): enqueue must-deliver notifications here via ctx.outbox(). */
+    default void onOutboxSuccess(TaskContext ctx, Object result) {}
+
     default void onRetry(TaskContext ctx, Throwable error, int nextAttempt) {}
 
     default void onFailure(TaskContext ctx, Throwable error) {}
+
+    /** Terminal outbox collection point (failure): see onOutboxSuccess. */
+    default void onOutboxFailure(TaskContext ctx, Throwable error) {}
 
     default void onCancelled(TaskContext ctx) {}
 

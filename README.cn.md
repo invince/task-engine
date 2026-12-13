@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-> 状态：设计已冻结，M1 代码（core + local 后端）已落地。
+> 状态：M1–M3 已落地（core/local/Redis/K8s/starter、路由、生命周期、outbox、链式、DLQ 只读 API、Actuator + admin、TCK/混沌/性能基线）；测试清单见 `docs/14`。
 >
 > 目标：以 **fork / join** 为核心理念，设计一个
 > **本地实现** 和一个 **分布式实现**，两者共享同一套 API、语义和契约测试。

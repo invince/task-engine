@@ -15,7 +15,7 @@ Four layers, becoming slower further down:
 
 ### 1.1 Contract tests (TCK)
 
-`task-engine-conformance` provides the abstract base class `EngineContractTest`; backends only need to create a `TaskEngine`. Both local and redis must pass.
+`task-engine-conformance` provides the abstract base class `AbstractEngineConformanceTest`; backends only need to create a `TaskEngine`. Both local and redis must pass. **Landed**: 12 scenarios (submit/join order, retry, DLQ readback, cancel-before-start, seal, unknown type, maxTasks, priority claim, deadline, idempotency, call, outbox cross-engine delivery) run against local and Redis, plus chaos cases (mid-task abort redelivery; queued work surviving Redis restart). The wider list below remains the target coverage.
 
 Must cover:
 
@@ -60,6 +60,8 @@ Each fault corresponds to an assertion: no lost fork, no double accounting, even
 - number of Redis round trips per task (target: claim 1 + start 1 + finish 1 + ack 1, pipelineable);
 - impact of payload size on throughput;
 - impact of fork scale (1k / 10k / 100k) on memory and join time.
+
+Measured baseline (2026-12-13, GB10 host, `EngineBenchmark` in the conformance module): see `13` §9.
 
 ## 2. Observability
 

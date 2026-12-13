@@ -30,10 +30,14 @@ public final class EngineManager implements AutoCloseable {
         sharedResources.addAll(b.sharedResources);
     }
 
+    /** Create a builder for assembling the multi-engine manager. */
     public static Builder builder() { return new Builder(); }
 
     private volatile boolean startedAll;
 
+    /**
+     * Register an engine under a unique name. Returns this manager for chaining.
+     */
     public EngineManager register(String name, TaskEngine engine) {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(engine, "engine");
@@ -43,14 +47,17 @@ public final class EngineManager implements AutoCloseable {
         return this;
     }
 
+    /** Look up a registered engine by name; throws when unknown. */
     public TaskEngine engine(String name) {
         TaskEngine e = engines.get(name);
         if (e == null) throw new IllegalArgumentException("unknown engine: " + name);
         return e;
     }
 
+    /** Snapshot of all registered engines by name. */
     public Map<String, TaskEngine> engines() { return Map.copyOf(engines); }
 
+    /** Start every registered engine; engines registered afterwards start immediately. */
     public void startAll() { startedAll = true; engines.values().forEach(TaskEngine::start); }
 
     /** Waits until every registered engine reports quiescence or the timeout elapses. */
@@ -78,6 +85,7 @@ public final class EngineManager implements AutoCloseable {
         return ok;
     }
 
+    /** Per-engine statuses in registration order. */
     public List<EngineStatus> status() {
         return engines.values().stream().map(TaskEngine::status).toList();
     }
@@ -112,6 +120,7 @@ public final class EngineManager implements AutoCloseable {
         if (failure != null) throw failure;
     }
 
+    /** Aggregate ecosystem counters across all registered engines. */
     public record EcosystemStatus(
             int engineCount, long ready, long inFlight, long delayed, long deadLetters, long activeWorkers) {}
 
@@ -121,16 +130,19 @@ public final class EngineManager implements AutoCloseable {
         private boolean exitWhenQuiesced;
         private Runnable exitHandler;
 
+        /** Register an engine under a unique name (duplicate names fail at build). */
         public Builder engine(String name, TaskEngine engine) {
             engines.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(engine, "engine"));
             return this;
         }
 
+        /** Register a shared resource (e.g. a connection pool) closed last by {@link #close()}. */
         public Builder sharedResource(AutoCloseable resource) {
             sharedResources.add(Objects.requireNonNull(resource, "resource"));
             return this;
         }
 
+        /** When true, {@link EngineManager#runUntilQuiesced} closes the manager and runs the exit handler on success. */
         public Builder exitWhenQuiesced(boolean v) { this.exitWhenQuiesced = v; return this; }
 
         /** Invoked after successful quiescence and close when exitWhenQuiesced is on (e.g. graceful JVM exit). */

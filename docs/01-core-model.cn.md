@@ -439,9 +439,8 @@ Task：
 目标 engine 数量不限于两个（大小分流只是示例），可按规则挂任意多个档位。
 每条规则必须有稳定 `ruleId`；路由只在提交时评估一次，`RouteDecision{ruleId, targetQueue}`
 随任务写入 envelope 并在同一次 `apply` 中落进 ledger（重试/reclaim 不重新评估），
-并通过 `TaskRef`/`JoinResult`/`EngineEvent` 可查，`router.explain(...)` 可复现判定。
-`router.fork(...)` 是聚合句柄：submit 路由到各子 fork，join 合并各子 fork 的结果
-；无跨 engine 原子性。
+并通过 `TaskRef`/`JoinResult` 可查，`router.explain(...)` 可复现判定。
+当前 facade 只有 `dispatch`/`call`/`explain`（聚合 fork 句柄为未来扩展项）；无跨 engine 原子性。
 
 
 **一引擎一 type（默认约定）**：默认引擎恰服务一个 task type，构造时强制。槽位、优先级与 claim 顺序都是队列全局的，多个 type 同引擎会让一类饿死另一类且无公平机制可挡；隔离靠拓扑保证（每 type 一个引擎/队列，经路由或 outbox relay 定向组合）。带 per-type 槽位保留的多 type 引擎变体留待以后扩展。

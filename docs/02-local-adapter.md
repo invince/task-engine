@@ -191,6 +191,9 @@ fork.cancel()
 
 ## 7. Configuration
 
+> **Implementation status**: `LocalBackendConfig` (bounded capacity / enqueue policy) is not yet wired as a config object; ready lanes are currently unbounded. The bounded-queue deadlock analysis in §8 applies once it lands.
+
+
 ```java
 public record LocalBackendConfig(
         int queueCapacity,            // <= 0 means unbounded

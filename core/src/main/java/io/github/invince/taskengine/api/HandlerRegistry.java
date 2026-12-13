@@ -16,22 +16,27 @@ public final class HandlerRegistry {
 
     private HandlerRegistry(Map<String, TaskType<?, ?>> byId) { this.byId = Map.copyOf(byId); }
 
+    /** Registry containing exactly the given types (duplicate type ids fail). */
     public static HandlerRegistry of(TaskType<?, ?>... types) {
         Builder b = builder();
         for (TaskType<?, ?> t : types) b.register(t);
         return b.build();
     }
 
+    /** Create an empty registry builder. */
     public static Builder builder() { return new Builder(); }
 
+    /** Look up a type by id; throws when unknown. */
     public TaskType<?, ?> get(String typeId) {
         TaskType<?, ?> t = byId.get(typeId);
         if (t == null) throw new IllegalArgumentException("unknown typeId: " + typeId);
         return t;
     }
 
+    /** Whether a type id is registered. */
     public boolean contains(String typeId) { return byId.containsKey(typeId); }
 
+    /** Registered type ids, sorted. */
     public List<String> typeIds() {
         List<String> ids = new ArrayList<>(byId.keySet());
         ids.sort(String::compareTo);
@@ -57,6 +62,7 @@ public final class HandlerRegistry {
     public static final class Builder {
         private final Map<String, TaskType<?, ?>> map = new HashMap<>();
 
+        /** Register one type (duplicate type ids fail at build). */
         public Builder register(TaskType<?, ?> type) {
             Objects.requireNonNull(type, "type");
             TaskType<?, ?> prev = map.putIfAbsent(type.id(), type);
@@ -64,6 +70,7 @@ public final class HandlerRegistry {
             return this;
         }
 
+        /** Build the immutable registry. */
         public HandlerRegistry build() { return new HandlerRegistry(map); }
     }
 }

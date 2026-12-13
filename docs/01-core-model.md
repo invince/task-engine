@@ -436,9 +436,8 @@ The router does not own engines and does not start threads; each target engine k
 The number of target engines is not limited to two (size shunting is merely an example); any number of tiers can be hung by rules.
 Every rule must have a stable `ruleId`; routing is evaluated only once, at submission, and `RouteDecision{ruleId, targetQueue}`
 is written with the task into the envelope and persisted into the ledger in the same `apply` (retries/reclaims do not re-evaluate),
-and can be queried through `TaskRef`/`JoinResult`/`EngineEvent`, with `router.explain(...)` able to reproduce the decision.
-`router.fork(...)` is an aggregate handle: submits are routed to each child fork, and join merges the results of each child fork
-; there is no cross-engine atomicity.
+and can be queried through `TaskRef`/`JoinResult`, with `router.explain(...)` able to reproduce the decision.
+The current facade exposes only `dispatch`/`call`/`explain` (an aggregate fork handle is a possible future extension); there is no cross-engine atomicity.
 
 
 **One engine, one type (default rule)**: the default engine serves exactly one task type, enforced at construction. Slots, priorities and claim order are queue-global, so multiple types in one engine would let one type starve another with no fairness mechanism to stop it; isolation is achieved by topology (separate engines/queues per type, composed via routing or the outbox relay target). A multi-type engine variant with per-type slot reservation is a possible later extension.

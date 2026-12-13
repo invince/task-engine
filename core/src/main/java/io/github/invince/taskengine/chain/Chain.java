@@ -19,6 +19,7 @@ public final class Chain {
         this.chainId = Objects.requireNonNull(chainId, "chainId");
     }
 
+    /** Correlation id stamped on every task of this execution. */
     public String chainId() { return chainId; }
 
     /** Cascade join: wait stages in execution order until the whole chain settles or timeout. */

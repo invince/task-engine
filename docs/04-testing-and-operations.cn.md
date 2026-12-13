@@ -15,8 +15,8 @@
 
 ### 1.1 契约测试（TCK）
 
-`task-engine-conformance` 提供抽象基类 `EngineContractTest`，后端只负责创建
-`TaskEngine`。local 与 redis 都必须通过。
+`task-engine-conformance` 提供抽象基类 `AbstractEngineConformanceTest`，后端只负责创建
+`TaskEngine`。local 与 redis 都必须通过。**已落地**：12 个场景（submit/join 顺序、重试、DLQ 读取、启动前取消、密封、未知类型、maxTasks、优先级 claim、deadline、幂等、call、outbox 跨引擎投递）在 local 与 Redis 双跑，外加混沌两例（在飞任务 abort 后重投递、Redis 重启后队列存活）。下方更宽清单仍为目标覆盖。
 
 必须覆盖：
 
@@ -61,6 +61,8 @@ redis 适配器通过容器/Toxiproxy：
 - Redis 每任务往返次数（目标：claim 1 + start 1 + finish 1 + ack 1，可 pipeline）；
 - payload 大小对吞吐的影响；
 - fork 规模（1k / 10k / 100k）对内存与 join 时间的影响。
+
+实测基线（2026-12-13，GB10 主机，conformance 模块 `EngineBenchmark`）：见 `13` §9。
 
 ## 2. 可观测性
 

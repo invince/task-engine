@@ -371,7 +371,7 @@ XAUTOCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId>
 ```
 
 - Reclaimed messages enter this worker's queue; delivery count increases; `onStart` uses attempt fencing.
-- If delivery count exceeds `maxDeliveries`: `StandardForkLedger.onFail` generates a failure plan,
+- If delivery count exceeds `maxDeliveries`: `StandardForkLedger.onFail` generates a failure plan, *(status: the knob exists in `RedisBackendConfig` but is not yet read on the claim path — wiring or removal pending, see `08` A14)*
   `apply` writes the DLQ + counts, then `XACK`.
 - No manual recovery API is needed.
 
