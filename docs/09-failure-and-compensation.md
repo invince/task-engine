@@ -1,52 +1,52 @@
-# 09 - 失败、回滚与补偿
+# 09 - Failure, rollback, and compensation
 
-> 旧写法在 payload 对象上挂 `onError` / `onRollbackBeforeRetry` 等对象内回调。
-> v2 去掉了 **payload 对象上的**回调，但保留并统一了注册在代码侧的 `TaskLifecycle`
-> （见 `10-lifecycle.md`）。原因不是回滚不重要，而是**回调不能作为分布式正确性的保证**：
-> 任务可能在任何节点、任何 attempt 上执行，进程可能直接崩溃。正确性必须建立在
-> 持久状态和幂等操作上，而不是“失败时一定会调到我”。
+> The old style hung callbacks such as `onError` / `onRollbackBeforeRetry` on the payload object itself.
+> v2 removed callbacks **on the payload object**, but kept and unified `TaskLifecycle` registered on the code side
+> (see `10-lifecycle.md`). The reason is not that rollback is unimportant, but that **callbacks cannot serve as a guarantee of distributed correctness**:
+> a task may execute on any node, on any attempt, and the process may crash outright. Correctness must be built on
+> persistent state and idempotent operations, not on "I will definitely be invoked on failure".
 
-## 1. 生命周期钩子与回滚的分工
+## 1. Division of labor between lifecycle hooks and rollback
 
-生命周期钩子（`onFailure`、`afterExecute` 等）适合监控、日志、资源清理和
-**非关键**通知。它不保证在崩溃时执行，也不应该承担关键业务回滚。
+Lifecycle hooks (`onFailure`, `afterExecute`, etc.) are suitable for monitoring, logging, resource cleanup, and
+**non-critical** notification. They do not guarantee execution on crash, and they should not bear critical business rollback.
 
-| 用途 | 放在哪里 |
+| Purpose | Where to put it |
 |---|---|
-| 监控开始/结束、日志、trace | `TaskLifecycle`（`10`） |
-| 局部资源清理 | handler `finally` + `TaskLifecycle.afterExecute` |
-| 重试前清理 | cleanup-on-start / attempt 作用域（本文 §4） |
-| 关键失败补偿 | 补偿任务（本文 §5），由 DLQ/终态驱动 |
-| 关键“完成通知” | outbox / 补偿任务，不要只靠钩子 |
+| Monitoring start/end, logging, trace | `TaskLifecycle` (`10`) |
+| Local resource cleanup | handler `finally` + `TaskLifecycle.afterExecute` |
+| Cleanup before retry | cleanup-on-start / attempt scope (this document §4) |
+| Critical failure compensation | compensation task (this document §5), driven by DLQ/terminal state |
+| Critical "completion notification" | outbox / compensation task, do not rely only on hooks |
 
-对象内回调到统一钩子的映射：
+Mapping from in-object callbacks to unified hooks:
 
-| 对象内回调 | TaskLifecycle |
+| In-object callback | TaskLifecycle |
 |---|---|
-| `onEnqueue` | `TaskLifecycle.onSubmitted`（producer 侧，best-effort） |
+| `onEnqueue` | `TaskLifecycle.onSubmitted` (producer side, best-effort) |
 | `onStart` | `TaskLifecycle.beforeExecute` |
 | `onFinish` | `TaskLifecycle.onSuccess` / `afterExecute` |
-| `onError` | `TaskLifecycle.onFailure` + **补偿任务**（关键回滚） |
+| `onError` | `TaskLifecycle.onFailure` + **compensation task** (critical rollback) |
 | `onRollbackBeforeRetry` | `TaskLifecycle.onRetry` + **cleanup-on-start** |
-| `onCancelToDo/onCancelProcessing/onTaskCancelled` | `TaskLifecycle.onCancelled` + `finally` + 可选补偿任务 |
+| `onCancelToDo/onCancelProcessing/onTaskCancelled` | `TaskLifecycle.onCancelled` + `finally` + optional compensation task |
 
-事件（`EngineEvent`）只用于观测，不作为回滚正确性的唯一依据：内存 listener 丢事件、
-进程退出都会漏。关键补偿必须落到**持久任务**上。
+Events (`EngineEvent`) are for observation only and are not the sole basis for rollback correctness: in-memory listeners lose events,
+and process exit misses them too. Critical compensation must land on a **persistent task**.
 
-## 2. 先区分四种“回滚”
+## 2. First distinguish four kinds of "rollback"
 
-| 类型 | 例子 | 正确做法 |
+| Type | Example | Correct approach |
 |---|---|---|
-| attempt 局部清理 | 临时文件、半写 buffer、本地锁 | handler `try/finally`，或 cleanup-on-start |
-| 单任务最终失败补偿 | 扣款失败要释放额度 | 持久化**补偿任务**，幂等、可重试 |
-| 跨步骤/跨服务 saga | 订单取消要退库存 + 退款 | 显式补偿任务链/编排，记录业务状态 |
-| 数据库事务 | 同一数据源内的多表写 | 本地事务；runtime 不负责 |
+| Attempt-local cleanup | temp files, half-written buffers, local locks | handler `try/finally`, or cleanup-on-start |
+| Single-task final-failure compensation | failed debit must release credit | persistent **compensation task**, idempotent, retryable |
+| Cross-step / cross-service saga | order cancellation must return inventory + refund | explicit compensation task chain/orchestration, record business state |
+| Database transaction | multi-table writes within one data source | local transaction; runtime is not responsible |
 
-runtime 能保证的是“任务最终被记录为成功/失败/死信”，**不保证回滚业务副作用**。
+What the runtime can guarantee is "the task is ultimately recorded as succeeded/failed/dead-lettered"; it **does not guarantee rollback of business side effects**.
 
-## 3. attempt 局部清理
+## 3. Attempt-local cleanup
 
-适合资源都在当前进程内、能在异常路径释放的场景：
+Suitable for scenarios where resources are all within the current process and can be released on the exception path:
 
 ```java
 TaskType<Order, Receipt> CHARGE = TaskType.of(
@@ -64,22 +64,22 @@ TaskType<Order, Receipt> CHARGE = TaskType.of(
         });
 ```
 
-注意：
+Notes:
 
-- `finally` 在 `kill -9`、OOM、机器断电时不会执行；
-- 因此临时资源用 **attempt 作用域命名 + TTL 清理**，不要依赖“失败时一定删”；
-- 清理操作本身要幂等（`deleteIfExists`、`DELETE ... IF EXISTS`）。
+- `finally` does not run on `kill -9`, OOM, or power loss;
+- therefore use **attempt-scoped naming + TTL cleanup** for temporary resources, do not rely on "deletion guaranteed on failure";
+- the cleanup operation itself must be idempotent (`deleteIfExists`, `DELETE ... IF EXISTS`).
 
-## 4. 重试前清理：cleanup-on-start
+## 4. Cleanup before retry: cleanup-on-start
 
-旧写法的重试前回调假设“失败后马上在同一对象上清理”，而重试可能发生在
-另一个节点，所以把清理放到**下一次 attempt 的开始**：
+The retry-preceding callback of the old style assumed "clean up right after failure on the same object", whereas a retry may happen on
+another node, so move the cleanup to **the start of the next attempt**:
 
 ```java
 TaskType<Order, Receipt> CHARGE = TaskType.of(
         "charge", Order.class, Receipt.class,
         (order, ctx) -> {
-            // 幂等：清掉该任务之前 attempt 留下的半成品
+            // Idempotent: clean up the half-finished work left by this task's previous attempt
             staging.cleanup(order.id(), ctx.taskId());
 
             Staged staged = staging.write(order.id(), order);
@@ -87,17 +87,17 @@ TaskType<Order, Receipt> CHARGE = TaskType.of(
         });
 ```
 
-规则：
+Rules:
 
-- 清理必须幂等，且能处理“上一次根本没留下东西”的情况；
-- 不要依赖 `ctx.attempt()` 的连续性（reclaim / 重投可能跳过或重复）；
-- 更好的方式是把每次 attempt 写成独立 key/文件，成功时原子切换，旧 attempt 由 TTL 回收。
+- Cleanup must be idempotent, and must handle the case where "the previous attempt left nothing at all";
+- Do not rely on continuity of `ctx.attempt()` (reclaim / redelivery may skip or repeat);
+- A better approach is to write each attempt to an independent key/file, atomically switch on success, and let old attempts be reclaimed by TTL.
 
-## 5. 最终失败补偿
+## 5. Final-failure compensation
 
-### 5.1 当前 v2.0 可用的方式：补偿即任务
+### 5.1 Approach available in current v2.0: compensation is a task
 
-把“回滚”写成一个普通 `TaskType`，由最终失败触发：
+Write "rollback" as an ordinary `TaskType`, triggered by final failure:
 
 ```java
 record ChargeFailure(String orderId, String taskId, int attempts,
@@ -106,7 +106,7 @@ record ChargeFailure(String orderId, String taskId, int attempts,
 TaskType<ChargeFailure, Void> COMPENSATE_CHARGE = TaskType.of(
         "charge.compensate", ChargeFailure.class, Void.class,
         (f, ctx) -> {
-            // 幂等：先查业务状态，已回滚则直接返回
+            // Idempotent: check business state first, return directly if already rolled back
             if (ledger.isReleased(f.orderId())) {
                 return null;
             }
@@ -115,16 +115,16 @@ TaskType<ChargeFailure, Void> COMPENSATE_CHARGE = TaskType.of(
         });
 ```
 
-触发源按可靠性从低到高：
+Trigger sources, from least to most reliable:
 
-| 触发方式 | 可靠性 | 适用 |
+| Trigger | Reliability | Applicable to |
 |---|---|---|
-| handler 内 `catch` 后 submit | 进程崩溃会丢 | 非关键、尽力而为 |
-| `EngineEvent` 监听 | 内存事件可能丢/重复 | 观测、告警、非关键 |
-| DLQ / 终态扫描 | 持久、至少一次 | **关键补偿**（推荐） |
-| 与 `onFail` 同原子的 outbox | 不丢、至少一次 | 后续增强（见 §5.2） |
+| submit after `catch` inside handler | lost if the process crashes | non-critical, best-effort |
+| `EngineEvent` listening | in-memory events may be lost/duplicated | observation, alerting, non-critical |
+| DLQ / terminal-state scan | persistent, at-least-once | **critical compensation** (recommended) |
+| outbox atomic with `onFail` | not lost, at-least-once | follow-up enhancement (see §5.2) |
 
-handler 内触发的写法（仅建议用于可丢失场景，且只覆盖 fatal，不覆盖重试耗尽）：
+The style triggered inside the handler (recommended only for loss-tolerable scenarios, and covering only fatal, not retry exhaustion):
 
 ```java
 TaskType<Order, Receipt> CHARGE = TaskType.of(
@@ -142,14 +142,14 @@ TaskType<Order, Receipt> CHARGE = TaskType.of(
         });
 ```
 
-重试耗尽的场景 handler 自己不知道（也不应该知道），必须由 DLQ/终态驱动。
+The handler itself does not know (and should not know) about retry exhaustion; it must be driven by DLQ/terminal state.
 
-更好的生产做法是消费 DLQ 或 `TASK_DEAD_LETTERED` 事件，派发补偿任务；补偿任务自己
-带 `RetryPolicy`、失败进 DLQ、需要人工兜底。
+A better production practice is to consume the DLQ or `TASK_DEAD_LETTERED` events and dispatch compensation tasks; the compensation task itself
+carries a `RetryPolicy`, its failures go to the DLQ, and a manual fallback is needed.
 
-### 5.2 建议增强：`withCompensation`
+### 5.2 Proposed enhancement: `withCompensation`
 
-把补偿声明在 `TaskType` 上，由运行时在最终失败时**原子地**入队补偿任务：
+Declare compensation on `TaskType`, and have the runtime **atomically** enqueue the compensation task on final failure:
 
 ```java
 TaskType<Order, Receipt> CHARGE = TaskType.of(
@@ -158,29 +158,29 @@ TaskType<Order, Receipt> CHARGE = TaskType.of(
     .withCompensation(COMPENSATE_CHARGE);   // TaskType<FailureRecord, Void>
 ```
 
-语义：
+Semantics:
 
-1. `onFail` 在同一原子单元内：写 FAILED、pending--、把补偿 envelope 入队；
-2. 补偿任务和原任务同队列（或配置的 compensation 队列），因此 Redis 下可同 slot 原子；
-3. 补偿任务是普通任务：有自己的重试、死信、观测；
-4. 补偿任务幂等键建议用 `原 taskId`；
-5. 补偿任务本身失败 → DLQ，需要人工/告警，不会无限递归。
+1. `onFail` in the same atomic unit: writes FAILED, pending--, enqueues the compensation envelope;
+2. The compensation task and the original task share the same queue (or the configured compensation queue), so under Redis they can be atomic in the same slot;
+3. The compensation task is an ordinary task: it has its own retry, dead letter, and observability;
+4. The idempotency key of the compensation task is recommended to be the `original taskId`;
+5. The compensation task itself fails → DLQ, requiring manual handling/alerting; it will not recurse infinitely.
 
-这条增强解决 §5.1 的“触发源可能丢”问题，但需要新增 API 和 ledger 字段，
-因此列为待决项（见 `08` §5 和本文 §10）。
+This enhancement solves the "trigger source may be lost" problem of §5.1, but it requires new APIs and ledger fields,
+so it is listed as a pending decision (see `08` §5 and this document §10).
 
-### 5.3 补偿的幂等
+### 5.3 Idempotency of compensation
 
-补偿任务和普通任务一样是 at-least-once：
+A compensation task is at-least-once just like an ordinary task:
 
-- 用**原 taskId + 业务键**做唯一约束/幂等键；
-- 先查业务状态再执行（`already released?`）；
-- 不要在补偿里依赖“这是第几次补偿”；
-- 补偿成功也要记录业务状态，供重复调用判断。
+- Use the **original taskId + business key** as the unique constraint/idempotency key;
+- Check business state before executing (`already released?`);
+- Do not depend inside compensation on "which compensation attempt this is";
+- Record business state on compensation success too, for duplicate-call judgement.
 
-## 6. 取消的回滚
+## 6. Rollback on cancellation
 
-取消是协作式、best-effort：
+Cancellation is cooperative and best-effort:
 
 ```java
 TaskType<Order, Receipt> CHARGE = TaskType.of(
@@ -189,7 +189,7 @@ TaskType<Order, Receipt> CHARGE = TaskType.of(
             try {
                 return gateway.charge(order, ctx.cancellation());
             } catch (TaskCancelledException e) {
-                gateway.voidIfCharged(order);   // 幂等检查
+                gateway.voidIfCharged(order);   // idempotent check
                 throw e;
             } finally {
                 staging.cleanup(ctx.taskId());
@@ -197,34 +197,34 @@ TaskType<Order, Receipt> CHARGE = TaskType.of(
         });
 ```
 
-注意：
+Notes:
 
-- `fork.cancel()` 是终态，但不等待 in-flight 副作用结束；
-- 取消前已成功的结果保留；取消后迟到的成功结果被忽略（见 `01` §3.8）；
-- 如果取消也需要业务补偿，和最终失败一样，派发补偿任务，不要假设 in-flight 已停。
+- `fork.cancel()` is a terminal state, but it does not wait for in-flight side effects to finish;
+- results that succeeded before cancellation are retained; late success results after cancellation are ignored (see `01` §3.8);
+- if cancellation also needs business compensation, dispatch a compensation task just as for final failure; do not assume in-flight work has stopped.
 
-## 7. Fork / 批次级失败
+## 7. Fork / batch-level failure
 
-- `JoinResult.failures()` 看哪些子任务失败；`requireAllSucceeded()` 决定是否抛；
-- 父任务 catch 后可以决定整批补偿（例如整单回滚），补偿任务用**确定性 taskId**
-  保证父任务重跑不会重复派发；
-- `LinkOptions.failParentOnChildFailure` 可让子失败直接导致父失败；
-- 父任务自己也是 at-least-once，重跑时先查业务状态，避免重复补偿。
+- `JoinResult.failures()` shows which subtasks failed; `requireAllSucceeded()` decides whether to throw;
+- after catching in the parent task, the whole batch can be compensated (e.g. whole-order rollback); the compensation task uses a **deterministic taskId**
+  to guarantee the parent task re-run will not dispatch twice;
+- `LinkOptions.failParentOnChildFailure` can make a child failure directly cause parent failure;
+- The parent task itself is also at-least-once; on re-run, check business state first to avoid duplicate compensation.
 
-## 8. 不要做的事
+## 8. Things not to do
 
-- 不要在 `EngineEvent` listener 里执行不可回滚的关键业务动作（事件可能丢/重复）；
-- 不要用 `finally` 承担跨进程的资源回收；
-- 不要把“回滚”实现成删除消息或修改队列（消息不是业务状态）；
-- 不要假设 attempt 从 1 连续递增；
-- 不要在补偿任务里再抛可重试异常而不设上限。
+- Do not perform irreversible critical business actions in an `EngineEvent` listener (events may be lost/duplicated);
+- Do not use `finally` to bear cross-process resource reclamation;
+- Do not implement "rollback" as deleting messages or modifying queues (messages are not business state);
+- Do not assume attempts increase continuously from 1;
+- Do not throw a retryable exception inside a compensation task without setting a bound.
 
-## 10. 待决
+## 10. Pending decisions
 
-> 统一跟踪见 。
+> Consolidated tracking: see .
 
-1. ~~是否加入 `TaskType.withCompensation(...)`~~ **已定：下一版再加**（本版靠 §3/§4 的局部清理与 cleanup-on-start 顶住）；
-2. DLQ 的程序化消费 API（`engine.deadLetters()` / `DeadLetterSource`）；
-3. 补偿任务放同队列还是独立 compensation engine（独立 engine 可单独限流/隔离）；
-4. 补偿失败后的运维流程（DLQ 重放、人工确认、告警级别）；
-5. 跨服务 saga 是否需要 v2.0 提供编排层（当前建议业务侧实现或后续模块）。
+1. ~~Whether to add `TaskType.withCompensation(...)`~~ **Decided: add in the next version** (this version relies on §3/§4 local cleanup and cleanup-on-start to hold the line);
+2. Programmatic DLQ consumption API (`engine.deadLetters()` / `DeadLetterSource`);
+3. Whether compensation tasks go in the same queue or a separate compensation engine (a separate engine allows separate rate limiting/isolation);
+4. Operational process after compensation failure (DLQ replay, manual confirmation, alert level);
+5. Whether cross-service sagas need an orchestration layer in v2.0 (current recommendation: implement on the business side or in a later module).

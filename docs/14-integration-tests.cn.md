@@ -1,0 +1,60 @@
+# 14 - 测试清单（已测 feature 盘点）
+
+> 记录仓库当前所有自动化测试覆盖的 feature 与后端，作为回归对照表。
+> 测试顺序定案见 `04` §1（实现+单测 → demo 验证 → Testcontainers → conformance 收尾）。
+
+## 运行方式
+
+```bash
+mvn test                                   # 全 reactor（core/local/redis/k8s/codec/starter/demo）
+mvn -pl task/task-redis -am test           # 只跑 Redis 集成（需要本机 Docker）
+mvn -pl demo -am test -Dtest=FeatureIntegrationTest
+```
+
+- Redis 相关测试用 Testcontainers 拉 `redis:7-alpine`，固定映射端口 `16379`，Ryuk 已禁用（本机 Docker 端口分配不稳定），容器由测试类自己启停；
+- 其余模块测试无外部依赖（K8s 后端用 fake JobApi，不连真集群）。
+
+## Feature 集成矩阵（同一套场景 × 两后端）
+
+用例类：`demo` 模块的 `FeatureIntegrationTest`，参数化枚举 `Backend { LOCAL, REDIS }`。
+每个场景在两个后端各跑一遍，断言完全相同——这是当前替代 TCK 的跨后端一致性验证。
+
+| # | Feature 场景 | 断言要点 | LOCAL | REDIS |
+|---|---|---|---|---|
+| IT-01 | submit → join 全成功 | 结果按提交顺序、×2 结果正确 | ✓ | ✓ |
+| IT-02 | 可重试失败后成功（retry） | attempts=2、第二次结果正确（Redis 走延迟提升） | ✓ | ✓ |
+| IT-03 | fatal 失败进 DLQ | failures=1、broker 状态 deadLetters ≥ 1 | ✓ | ✓ |
+| IT-04 | 暂停时 cancel 整 fork | state=CANCELLED、handler 从未执行 | ✓ | ✓ |
+| IT-05 | 优先级 claim 顺序（低先提交、高后提交，单槽位串行化在 LocalBehaviorTest 严格断言序；本矩阵只断言均完成） | 两条均完成 | ✓ | ✓ |
+
+配套的简易 demo 验收在 `LocalDemoTest`（数字 ×2 求和输出），不属于本矩阵。
+
+## 已有测试盘点（按模块）
+
+| 模块 | 测试类 | 数量 | 覆盖内容 |
+|---|---|---|---|
+| core | `LedgerPolicyTest` | 7 | submit 分配序号、sealed 拒绝、SKIP 判定、成功 settle、重试状态与延迟副本、失败写 DLQ、空 fork seal |
+| core | `RetryPolicyTest` | 5 | 指数退避与封顶、attempt 边界、none/fixed、参数校验 |
+| core | `EngineConfigTest` | 5 | 默认值、concurrency 别名、EAGER 组合校验、queue 必填 |
+| core | `HandlerRegistryTest` | 4 | 重复 typeId 拒绝、未知类型、指纹稳定性（注册序无关）与敏感性（schema/codec/集合） |
+| core | `LifecycleChainTest` | 3 | 钩子顺序（engine 先行 / afterExecute 反向卸载）、终态钩子失败隔离、beforeExecute 失败透传 |
+| task-local | `LocalEngineTest` | 6 | 顺序结果、重试成功、fatal 进 failures、幂等重提交不重复执行、call 单结果、暂停下 cancel 不执行 |
+| task-local | `LocalBehaviorTest` | 11 | 空 fork、seal 后提交被拒、未知类型拒绝、maxTasks 拒绝、NONE 模式、优先级领取序、FAIL_FAST 快返而慢任务在途、WAIT_ALL 收双失败、deadline 过期不执行、retention 到期 EXPIRED、双 engine 指纹冲突启动失败 |
+| task-local | `WorkerPullBehaviorTest` | 4 | EAGER 预拉、LAZY PERMANENT 按需拉且闲置复用、LAZY ONESHOT 一任务一槽位退出、显式 requestWorker bootstrap |
+| task-local | `RoutedEngineTest` | 6 | 路由规则命中、fallback、explain 不提交、决策落账（目标后端 TaskRecord）、重复 ruleId 拒绝、谓词异常中断提交 |
+| worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn 按幂等键去重、stop 中断后列表排空（含 list/stats 映射） |
+| task-redis | `RedisEngineTest` | 4 | submit/join（Streams+Lua）、重试延迟提升（ZSET+HASH→stream）、投影快照只取目标 task、指纹单调写入规则 |
+| codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record 往返、坏字节解码失败 |
+| worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker 幂等 spawn 与构建形状、按 handle 精确 stop、list/stats 状态映射（fake JobApi） |
+| spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
+| demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
+
+总计 70 个测试方法，参数化展开后 75 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+
+## 已知未覆盖（待补，按计划顺序）
+
+- **Conformance/TCK**（v1 收尾阶段）：抽象契约套件 + 故障注入用例，现各后端测试为手写等价场景，TCK 落地后统一收编；
+- **K8s 真集群**：spawn/list/stop 只用 fake 验证了构建与映射，未连真 API server；
+- **混沌窗口**：Redis 主从切换、网络分区、worker kill -9 后的 reclaim 时序（`08` 验收清单 §6）；
+- **性能基线**：吞吐与 join 延迟（`13` §9 的压测门槛，含 guard 策略验证）；
+- 下一版 feature 对应的新测试随 feature 本身排期（路由、outbox、DLQ 的 consume/replay、PER_TASK 信号等）。

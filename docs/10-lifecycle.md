@@ -1,30 +1,30 @@
-# 10 - 任务生命周期与扩展点
+# 10 - Task lifecycle and extension points
 
-> 结论先说：**生命周期钩子保留，但要统一化、注册在代码侧，而不是放在 payload 上。**
-> 它适合监控、日志、指标、资源初始化、非关键通知；**关键副作用仍然必须走持久化
-> outbox 或补偿任务**，不能只靠一个可能不执行的钩子。
-> 注意区分两个“lifecycle”：本章是 **per-task 钩子**；engine 的启停（`start/pause/retire/stop/close`，见 `01` §5.3）走 `TaskEngine` API、不经钩子。oneshot worker 的自毁收尾（等 quiescence → `close()` → 进程退出）属于后者 + app 入口编排，不是某个钩子触发的。
+> Conclusion first: **lifecycle hooks are retained, but they must be unified and registered on the code side, not placed on the payload.**
+> They suit monitoring, logging, metrics, resource initialization, and non-critical notification; **critical side effects must still go through a persistent
+> outbox or a compensation task**, and cannot rely solely on a hook that may not execute.
+> Note the distinction between two "lifecycles": this chapter covers **per-task hooks**; engine start/stop (`start/pause/retire/stop/close`, see `01` §5.3) go through the `TaskEngine` API and do not pass through hooks. The self-destruction wrap-up of a oneshot worker (wait for quiescence → `close()` → process exit) belongs to the latter plus app-entry orchestration, not to any hook triggering it.
 
-## 1. 先纠正一个说法
+## 1. First correct one phrasing
 
-之前说“v2 去掉生命周期回调”，准确说法是：
+It was previously said that "v2 removes lifecycle callbacks"; the accurate phrasing is:
 
-- 去掉的是 **payload 对象内部、跟着数据一起走的对象内回调**；
-- 保留并新增的是 **注册在 `TaskType` / `TaskEngine` 上的生命周期扩展点**。
+- What is removed is **in-object callbacks inside the payload object, travelling with the data**;
+- What is retained and added is **lifecycle extension points registered on `TaskType` / `TaskEngine`**.
 
-两者区别：
+The difference between the two:
 
-| | 对象内回调 | TaskLifecycle |
+| | In-object callback | TaskLifecycle |
 |---|---|---|
-| 代码位置 | payload 对象内部 | 节点注册的 handler 代码 |
-| 跨节点 | 依赖对象在本地执行 | 每个 worker 节点都注册同样代码 |
-| 是否被执行 | 隐式，难统一 | 运行时在固定阶段调用 |
-| 失败语义 | 混在任务执行里 | 明确“观测/扩展”，默认不影响任务终态 |
-| 可靠副作用 | 容易误用 | 关键动作走 outbox / 补偿任务 |
+| Code location | inside the payload object | handler code registered on the node |
+| Across nodes | depends on the object executing locally | every worker node registers the same code |
+| Whether executed | implicit, hard to unify | invoked by the runtime at fixed stages |
+| Failure semantics | mixed into task execution | explicitly "observation/extension", by default does not affect the task's terminal state |
+| Reliable side effects | easily misused | critical actions go through outbox / compensation task |
 
-所以“Task 是数据，Handler 是代码”仍然成立；生命周期也是代码，不是数据。
+So "Task is data, Handler is code" still holds; lifecycle is code too, not data.
 
-## 2. 生命周期阶段
+## 2. Lifecycle stages
 
 ```java
 public interface TaskLifecycle {
@@ -44,7 +44,7 @@ public interface TaskLifecycle {
 }
 ```
 
-`TaskOutcome`：
+`TaskOutcome`:
 
 ```java
 public record TaskOutcome(
@@ -52,47 +52,47 @@ public record TaskOutcome(
         String typeId,
         int attempt,
         TaskState state,        // SUCCEEDED / FAILED / CANCELLED / DEAD_LETTERED / RETRY_SCHEDULED
-        Throwable error,         // 无错误时为 null
+        Throwable error,         // null when there is no error
         Instant startedAt,
         Instant finishedAt
 ) {}
 ```
 
-注册方式：
+Registration:
 
 ```java
-// 单一 TaskType
+// Single TaskType
 TaskType<Order, Receipt> CHARGE = TaskType.of("charge", Order.class, Receipt.class, handler)
         .withLifecycle(new ChargeMetrics());
 
-// 整个 engine 的公共扩展（监控、日志、审计）
+// Engine-wide common extension (monitoring, logging, auditing)
 TaskEngine engine = TaskEngines.of(backend, config, registry, codec,
         List.of(new EngineMonitor()));
 ```
 
-组合顺序：
+Composition order:
 
-- `beforeExecute` / `onSuccess` / `onRetry` / `onFailure` / `onCancelled`：
-  **engine 级先执行，type 级后执行**；
-- `afterExecute`：**type 级先执行，engine 级后执行**（类似栈的收尾）；
-- 每个钩子独立隔离：一个抛异常，记录日志后继续下一个；不影响任务终态。
+- `beforeExecute` / `onSuccess` / `onRetry` / `onFailure` / `onCancelled`:
+  **engine-level executes first, type-level executes after**;
+- `afterExecute`: **type-level executes first, engine-level executes after** (like stack unwinding);
+- Each hook is isolated independently: if one throws, log it and continue to the next; the task's terminal state is unaffected.
 
-## 3. 执行顺序（相对 ledger 与 ack）
+## 3. Execution order (relative to ledger and ack)
 
-### 3.1 提交（producer 节点）
+### 3.1 Submission (producer node)
 
 ```
 fork.submit
   -> ledger.onSubmit
        -> plan: pending++ , submitted++ , Enqueue
-       -> backend.apply(plan)                  (原子)
+       -> backend.apply(plan)                  (atomic)
   -> lifecycle.onSubmitted(ref)                (best-effort)
 ```
 
-`onSubmitted` 在提交成功之后调用；如果它抛异常，只记录日志，不回滚提交。
-它运行在 producer 节点，不保证 worker 节点可见。
+`onSubmitted` is invoked after submission succeeds; if it throws, only log it, do not roll back the submission.
+It runs on the producer node and does not guarantee visibility on worker nodes.
 
-### 3.2 执行（worker 节点）
+### 3.2 Execution (worker node)
 
 ```
 claim
@@ -100,53 +100,53 @@ claim
        -> plan: SetTask(RUNNING, attempt, owner)
        -> backend.apply(plan)
        -> PROCEED / SKIP_*
-  -> lifecycle.beforeExecute(ctx)              // 仅 PROCEED
+  -> lifecycle.beforeExecute(ctx)              // PROCEED only
   -> handler.handle(input, ctx)
 
-     成功:
-       -> ledger.onSucceed(...) -> apply        (终态/结果/计数/可能 settle)
+     Success:
+       -> ledger.onSucceed(...) -> apply        (terminal state/result/counts/possible settle)
        -> lifecycle.onSuccess(ctx, result)      -> Completion
-     可重试:
-       -> ledger.onRetry(...) -> apply          (SetTask visibleAt，pending 不变)
+     Retryable:
+       -> ledger.onRetry(...) -> apply          (SetTask visibleAt, pending unchanged)
        -> lifecycle.onRetry(ctx, error, nextAttempt) -> Completion
-     不可重试 / 重试耗尽:
-       -> ledger.onFail(...) -> apply           (终态 + DLQ + 计数 + 可能 settle)
+     Non-retryable / retries exhausted:
+       -> ledger.onFail(...) -> apply           (terminal state + DLQ + counts + possible settle)
        -> lifecycle.onFailure(ctx, error)       -> Completion
-     取消:
-       -> ledger.onCancel(...) -> apply         (终态/计数)
+     Cancellation:
+       -> ledger.onCancel(...) -> apply         (terminal state/counts)
        -> lifecycle.onCancelled(ctx)            -> Completion
 
   finally:
        -> lifecycle.afterExecute(ctx, outcome)
-       -> broker.complete(completion)                // 或 SKIP 时 discard(delivery)
+       -> broker.complete(completion)                // or discard(delivery) on SKIP
 ```
 
-关键规则：
+Key rules:
 
-1. **钩子在 ledger 终态写入之后、ack 之前执行**；钩子看到的是权威结果。
-2. `onSucceed/onRetry/onFail` 返回 `Completion`；`ack` 只负责消费投递句柄，
-   不再承担状态写入。
-3. 钩子默认**不能改变**任务终态；抛异常只记录，不重跑 handler。
-4. 为什么不能靠钩子失败来重跑任务：handler 可能已经产生副作用，重跑会重复执行；
-   需要重试的是“钩子里的动作”，不是整个任务。
-5. `beforeExecute` 是唯一例外：它发生在 handler 之前，抛异常按任务失败处理
-   （可重试/不可重试由异常类型决定）。
-6. 进程崩溃时 `afterExecute` 不会执行；监控和审计必须以 ledger/事件为兜底，
-   不能假设钩子一定跑完。
+1. **Hooks execute after the ledger terminal state is written and before ack**; hooks see the authoritative result.
+2. `onSucceed/onRetry/onFail` return a `Completion`; `ack` is responsible only for consuming the delivery handle,
+   no longer bearing state writes.
+3. By default hooks **cannot change** the task's terminal state; throwing an exception is only logged, the handler is not re-run.
+4. Why failing a hook cannot be used to re-run the task: the handler may already have produced side effects, re-running would execute repeatedly;
+   what needs retrying is "the action inside the hook", not the whole task.
+5. `beforeExecute` is the sole exception: it happens before the handler, and throwing an exception is treated as task failure
+   (retryable/non-retryable decided by the exception type).
+6. On process crash `afterExecute` does not execute; monitoring and auditing must fall back to the ledger/events,
+   and must not assume a hook definitely runs to completion.
 
-## 4. 钩子能做什么、不能做什么
+## 4. What hooks can and cannot do
 
-| 用途 | 适合 | 说明 |
+| Purpose | Suitable | Explanation |
 |---|---|---|
-| 记录开始/结束时间 | 是 | ledger 本身已有时间；钩子用于自定义指标 |
-| 打日志、trace span | 是 | 注意钩子在同一 worker 线程执行 |
-| 资源初始化 / 释放 | 是 | `beforeExecute` + `afterExecute`；崩溃时不会释放 |
-| 发送非关键通知 | 是 | 可能丢/重复 |
-| 关键业务副作用（扣款、发消息、回滚） | **否** | 用 outbox 或补偿任务 |
-| 修改任务结果 | 否 | 结果在 `onSucceed` 前已确定 |
-| 阻塞等待同 engine 的任务 | 否 | 会占住 worker 槽，可能死锁 |
+| Recording start/end times | Yes | the ledger itself already has times; hooks are for custom metrics |
+| Logging, trace spans | Yes | note hooks execute on the same worker thread |
+| Resource initialization / release | Yes | `beforeExecute` + `afterExecute`; not released on crash |
+| Sending non-critical notifications | Yes | may be lost/duplicated |
+| Critical business side effects (debit, sending messages, rollback) | **No** | use outbox or compensation task |
+| Modifying the task result | No | the result is determined before `onSucceed` |
+| Blocking and waiting for a task of the same engine | No | would occupy a worker slot, possibly deadlock |
 
-## 5. 监控示例
+## 5. Monitoring example
 
 ```java
 final class EngineMonitor implements TaskLifecycle {
@@ -167,17 +167,17 @@ final class EngineMonitor implements TaskLifecycle {
 }
 ```
 
-- 时间线以 ledger 的 `startedAt/finishedAt` 为准；钩子只是把数据送到 metrics。
-- 如果 worker 崩溃，`afterExecute` 不会执行：用 `TASK_DEAD_LETTERED`/reclaim 事件补一条
-  “未知结束”的指标，而不是让监控永远缺数据。
+- The timeline is governed by the ledger's `startedAt/finishedAt`; hooks merely forward the data to metrics.
+- If a worker crashes, `afterExecute` does not execute: use a `TASK_DEAD_LETTERED`/reclaim event to add an
+  "unknown ending" metric, rather than leaving monitoring permanently missing data.
 
-## 6. “结束时发送消息到队列”
+## 6. "Sending a message to a queue at the end"
 
-**一句话定义**：outbox 就是一张和终态写在同一个事务/plan 里的**待发送清单**——不直接发消息，先把"要发的消息"当成一条数据存下来，谁最后把它送出去（同引擎的通知任务、或独立 relay 扫表投 MQ）是后话；这样"业务状态已变"和"通知已准备好发送"是同一瞬间成立的。
+**One-sentence definition**: the outbox is a **pending-send list** written in the same transaction/plan as the terminal state — do not send messages directly; first store "the message to be sent" as a piece of data, and who eventually delivers it (a notification task in the same engine, or an independent relay scanning the table and delivering to MQ) is a later concern; this way "business state has changed" and "notification is ready to send" hold at the same instant.
 
-这里有三种可靠性级别，必须选清楚：
+Here there are three reliability levels, which must be chosen clearly:
 
-### 6.1 钩子里直接发（best-effort）
+### 6.1 Send directly in a hook (best-effort)
 
 ```java
 @Override
@@ -186,12 +186,12 @@ public void onSuccess(TaskContext ctx, Object result) {
 }
 ```
 
-- 简单；但进程崩溃、MQ 短暂不可用时可能丢；
-- 也可能重复（hook 在 ack 前执行，ack 丢失会重投，但 `onStart` 见终态会跳过 handler，
-  钩子也不会再执行——所以重投不会重复发；真正重复来自 MQ 自身重试）。
-- 只适合“丢了也无所谓”的通知。
+- Simple; but may be lost if the process crashes or MQ is briefly unavailable;
+- May also be duplicated (the hook runs before ack, ack loss causes redelivery, but `onStart` seeing the terminal state skips the handler,
+  and the hook will not run again either — so redelivery will not resend; real duplication comes from MQ's own retries).
+- Suitable only for notifications where "losing it does not matter".
 
-### 6.2 同 engine 队列：outbox（建议 API，待决）
+### 6.2 Same-engine queue: outbox (proposed API, pending decision)
 
 ```java
 @Override
@@ -200,20 +200,20 @@ public void onSuccess(TaskContext ctx, Object result) {
 }
 ```
 
-- runtime 把 outbox 记录并入 `onSucceed` 的 `TransitionPlan`（本地锁 / Redis Lua / DB 事务）；
-- 提交成功后由 relay 投递，至少一次；消费者用 `taskId` 幂等；
-- 同队列/同 slot 可以直接在终态脚本里 `XADD`，不额外引入外部 MQ。
+- The runtime merges the outbox record into `onSucceed`'s `TransitionPlan` (local lock / Redis Lua / DB transaction);
+- After successful submission, a relay delivers it, at-least-once; consumers are idempotent by `taskId`;
+- Same queue/same slot can `XADD` directly in the terminal-state script, introducing no extra external MQ.
 
-### 6.3 外部 MQ：事务性 outbox + relay
+### 6.3 External MQ: transactional outbox + relay
 
-- 终态和 outbox 行写在同一数据库事务；
-- 独立 relay 轮询未发送记录，发送成功后标记；
-- 这是跨系统“至少一次”的标准做法，v2.0 可作为扩展模块，不放进 core。
+- The terminal state and the outbox row are written in the same database transaction;
+- An independent relay polls unsent records and marks them after successful sending;
+- This is the standard practice for cross-system "at-least-once"; v2.0 may provide it as an extension module, not put it in core.
 
-> 关键点：**不要用 `afterExecute` 直接做“必须送达”的动作**。它没有和终端状态绑定，
-> 崩溃窗口内会丢。outbox 才是正确抽象。
+> Key point: **do not use `afterExecute` to directly perform actions that "must be delivered"**. It is not bound to the terminal state,
+> and it is lost within the crash window. The outbox is the correct abstraction.
 
-## 7. 初始化与清理
+## 7. Initialization and cleanup
 
 ```java
 final class ResourceLifecycle implements TaskLifecycle {
@@ -229,82 +229,82 @@ final class ResourceLifecycle implements TaskLifecycle {
 }
 ```
 
-注意：
+Notes:
 
-- `afterExecute` 不保证在崩溃时执行；池/文件/锁要用 TTL、租约或启动清理兜底；
-- 初始化和清理必须幂等；
-- 不要在钩子里做长阻塞；需要异步时投递到独立 executor，但要注意背压。
+- `afterExecute` does not guarantee execution on crash; pools/files/locks must fall back to TTL, leases, or startup cleanup;
+- Initialization and cleanup must be idempotent;
+- Do not do long blocking inside hooks; when asynchronous work is needed, deliver to an independent executor, but mind backpressure.
 
-## 9. 设计约束
+## 9. Design constraints
 
-1. 钩子是**代码**，必须在所有可能消费该队列的节点注册；registry fingerprint 包含
-   typeId 集合，**不包含** lifecycle 实现（允许不同节点有不同的监控适配器）。
-2. 钩子必须线程安全、无状态或只读；同一实例可能被多个 worker 线程并发调用。
-3. 钩子异常隔离；默认只记录，不影响任务。
-4. 钩子内不要调用会等待同一 engine 的 API；需要派生任务时用 `ctx.forkDetached` /
-   outbox，并明确是否链接。
-5. 钩子执行时间计入任务耗时；监控要能区分 handler 时间和 hook 时间。
-6. 钩子不参与 fencing：旧 attempt 的钩子不会因为 attempt 过期而被“撤销”，
-   所以钩子里的动作必须幂等。
+1. Hooks are **code** and must be registered on every node that may consume the queue; the registry fingerprint includes
+   the typeId set, **not** the lifecycle implementation (allowing different monitoring adapters on different nodes).
+2. Hooks must be thread-safe, stateless or read-only; the same instance may be concurrently invoked by multiple worker threads.
+3. Hook exceptions are isolated; by default only logged, tasks are unaffected.
+4. Do not call APIs that wait on the same engine inside hooks; when deriving tasks, use `ctx.forkDetached` /
+   outbox, and specify explicitly whether to link.
+5. Hook execution time counts into task duration; monitoring must be able to distinguish handler time from hook time.
+6. Hooks do not participate in fencing: a stale attempt's hook will not be "revoked" because the attempt expired,
+   so actions inside hooks must be idempotent.
 
-## 10. 实现位置与模块归属
+## 10. Implementation location and module ownership
 
-生命周期是**代码**，和 handler 一样由节点注册，不随 payload 传输。放置位置分三类：
+Lifecycle is **code**, registered by the node just like handlers, and is not transmitted with the payload. Placement falls into three categories:
 
-### 10.1 SPI 与调用点（core）
+### 10.1 SPI and call sites (core)
 
-- `TaskLifecycle`、`TaskOutcome`、`LifecycleChain` 放在 `task-engine-core`，
-  包名建议 `io.github.invince.taskengine.lifecycle`；
-- 调用点在 core 的 worker 执行循环（`Worker` / `TaskExecutor`）：
+- `TaskLifecycle`, `TaskOutcome`, `LifecycleChain` live in `task-engine-core`,
+  suggested package `io.github.invince.taskengine.lifecycle`;
+- Call sites are in core's worker execution loop (`Worker` / `TaskExecutor`):
   ```
   claim -> ledger.onStart -> apply -> lifecycle.beforeExecute -> handler
-        -> ledger 终态 -> apply -> lifecycle.onXxx -> afterExecute -> ack(completion)
+        -> ledger terminal state -> apply -> lifecycle.onXxx -> afterExecute -> ack(completion)
   ```
-- `LifecycleChain` 负责组合 engine 级和 type 级钩子、隔离异常、保证顺序；
-  **不放在 broker 或 ledger 里**，存储层不应该知道钩子。
+- `LifecycleChain` is responsible for composing engine-level and type-level hooks, isolating exceptions, and guaranteeing order;
+  **not placed in the broker or ledger** — the storage layer should not know about hooks.
 
-### 10.2 通用实现（starter / 适配器模块）
+### 10.2 Common implementations (starter / adapter modules)
 
-| 实现 | 位置 |
+| Implementation | Location |
 |---|---|
-| `MetricsLifecycle`（Micrometer） | `task-engine-spring-boot-starter` 或独立 `task-engine-micrometer` |
+| `MetricsLifecycle` (Micrometer) | `task-engine-spring-boot-starter` or standalone `task-engine-micrometer` |
 | `LoggingLifecycle` | starter |
-| `TracingLifecycle`（OpenTelemetry） | 可选 `task-engine-opentelemetry` |
-| `AuditLifecycle`（写审计表/日志） | 用户应用或独立模块 |
+| `TracingLifecycle` (OpenTelemetry) | optional `task-engine-opentelemetry` |
+| `AuditLifecycle` (writes audit tables/logs) | user application or standalone module |
 
-这些实现不包含业务规则，可以按节点差异化部署（例如只有部分节点接监控）。
+These implementations contain no business rules and can be deployed differently per node (e.g. only some nodes connect monitoring).
 
-### 10.3 业务实现（用户应用）
+### 10.3 Business implementations (user application)
 
-- `ChargeMetrics`、`OrderAudit`、`SendNotification` 这类包含业务语义的钩子，
-  放在**用户应用代码**里，随 handler 一起打包；
-- 必须在所有可能消费该队列的 worker 节点注册（否则行为不一致）；
-- 需要可靠副作用时，钩子内使用 outbox/补偿任务，不直接依赖钩子执行成功。
+- Hooks containing business semantics such as `ChargeMetrics`, `OrderAudit`, `SendNotification`
+  live in **user application code**, packaged together with the handler;
+- Must be registered on every worker node that may consume the queue (otherwise behavior is inconsistent);
+- When reliable side effects are needed, use outbox/compensation tasks inside the hook, and do not directly depend on hook execution succeeding.
 
-### 10.4 装配示例
+### 10.4 Assembly example
 
 ```java
-// 应用启动时
+// At application startup
 TaskEngine engine = TaskEngines.of(backend, config, registry, codec,
-        List.of(new MetricsLifecycle(meterRegistry),   // 通用
-                new OrderAudit(auditRepository)));     // 业务
+        List.of(new MetricsLifecycle(meterRegistry),   // common
+                new OrderAudit(auditRepository)));     // business
 
-// 或只挂到某个 TaskType
+// Or attach to a single TaskType only
 TaskType.of("charge", Order.class, Receipt.class, handler)
         .withLifecycle(new ChargeMetrics());
 ```
 
-- engine 级：该 engine 的所有任务都经过；
-- type 级：只影响该 TaskType；
-- 两者可叠加，顺序见 §2；
-- 没有 JVM 全局静态注册，每个 engine 独立。
+- Engine-level: all tasks of that engine pass through;
+- Type-level: affects only that TaskType;
+- The two can be stacked; order see §2;
+- No JVM-global static registration; each engine is independent.
 
-## 11. 待决问题
+## 11. Pending questions
 
-已汇总到 ：
+Consolidated into :
 
-- 钩子失败策略：**已定，不设 `FAIL_TASK`/`DEAD_LETTER` 档**——终态钩子失败只记账忽略（任务终态已落盘不可改判），`beforeExecute` 异常按任务失败语义。
-- 钩子是否支持异步执行；异步时如何保证顺序与背压？
-- `ctx.outbox()` 是否进入 v2.0；外部 MQ 的 relay 是否作为独立模块？
-- `onSubmitted` 是否保留（producer 侧、best-effort）？
-- 钩子顺序（engine/type、before/after）是否需要更细的 `Order` 注解？
+- Hook failure policy: **decided, no `FAIL_TASK`/`DEAD_LETTER` tier** — terminal-hook failures are only logged and ignored (the task terminal state is already persisted and cannot be re-judged), and `beforeExecute` exceptions follow task-failure semantics.
+- Whether hooks support asynchronous execution; if asynchronous, how to guarantee ordering and backpressure?
+- Whether `ctx.outbox()` enters v2.0; whether the relay for external MQ is a standalone module?
+- Whether `onSubmitted` is retained (producer side, best-effort)?
+- Does hook order (engine/type, before/after) need a finer-grained `Order` annotation?

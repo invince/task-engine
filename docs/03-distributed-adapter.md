@@ -1,22 +1,21 @@
-# 03 - 分布式实现（task-engine-redis）
+# 03 - Distributed adapter (task-engine-redis)
 
-目标：用 Redis 实现与本地一致的 fork/join 语义，支持多 producer、多 worker、节点崩溃、
-滚动升级。选型：**Redis Streams + Consumer Group + Lua**（Redis 6.2+，需要 `XAUTOCLAIM`）。
+Goal: use Redis to implement fork/join semantics consistent with the local implementation, supporting multiple producers, multiple workers, node crashes, and rolling upgrades. Selection: **Redis Streams + Consumer Group + Lua** (Redis 6.2+, requires `XAUTOCLAIM`).
 
-`task-engine-redis` 只实现一个 `TaskBackendOps`：`RedisTaskBackendOps`。
-它不实现 `RedisTaskBroker` / `RedisForkLedger`；四个语义接口由 core 的
-`Standard*` 适配器提供，Redis 只负责 `claim/ack/snapshot/apply/schedule/watch`。
+`task-engine-redis` implements only one `TaskBackendOps`: `RedisTaskBackendOps`.
+It does not implement `RedisTaskBroker` / `RedisForkLedger`; the four semantic interfaces are provided by core's
+`Standard*` adapters, and Redis is responsible only for `claim/ack/snapshot/apply/schedule/watch`.
 
-客户端选型不绑 Redisson 的集合对象（可用其连接发原生命令亦可换 Jedis/Lettuce），理由之一是延迟队列不用 Redisson 的 `RDelayedQueue`/`RScheduledExecutorService`：①它以 Redisson codec 序列化整个对象、而我们传的是 envelope 字节（类型契约分离）；②其到期搬运是客户端实例内的调度线程、对我们的 `apply` 脚本不可见也无法同原子（状态与延迟副本必须同脚本落盘，§6.4）；③目标队列是 `RBlockingQueue` 而不是 Stream+PEL，与 reclaim 模型不兼容。自研定时器统一路径同理不应混用。延迟区自研 ZSET+HASH 是同一取舍在 v2 的版本。
+The client choice does not bind to Redisson's collection objects (using its connection to send native commands is also acceptable, and it can be swapped for Jedis/Lettuce), one reason being that the delayed queue does not use Redisson's `RDelayedQueue`/`RScheduledExecutorService`: ① it serializes the entire object with the Redisson codec, whereas we pass envelope bytes (type contract separation); ② its expiration carry-over is a scheduling thread inside the client instance, invisible to our `apply` script and unable to be atomic with it (state and delayed copy must be written to disk by the same script, §6.4); ③ the target queue is `RBlockingQueue` rather than Stream+PEL, which is incompatible with the reclaim model. The self-built timer unified path likewise should not be mixed. The self-built ZSET+HASH delayed region is the same trade-off at version v2.
 
-不选阻塞队列（`RBlockingQueue`）作为核心，因为 Streams 原生提供：
+A blocking queue (`RBlockingQueue`) is not chosen as the core, because Streams natively provides:
 
-- consumer group（一条消息只投递给一个 worker）；
-- Pending Entries List（PEL，未 ack 的消息可追踪）；
-- `XAUTOCLAIM`（租约到期后回收）；
-- `XPENDING` / `XINFO`（监控与积压分析）。
+- consumer group (one message is delivered to only one worker);
+- Pending Entries List (PEL, unacknowledged messages are trackable);
+- `XAUTOCLAIM` (reclaim after lease expiry);
+- `XPENDING` / `XINFO` (monitoring and backlog analysis).
 
-## 1. 拓扑
+## 1. Topology
 
 ```
                  ┌────────────── Redis ──────────────┐
@@ -33,39 +32,39 @@ producer ───────►│ stream q:{orders}:stream          │
                    └───────────┘   └───────────┘
 ```
 
-节点角色可以混合：同一进程既 submit 又消费（`FULL`），也可以只做 producer 或 worker。
-join 通常发生在 producer 节点，但不影响 worker。
+Node roles can be mixed: the same process can both submit and consume (`FULL`), or can act only as a producer or worker.
+Join usually occurs on the producer node, but does not affect workers.
 
-## 2. Key 布局
+## 2. Key Layout
 
-所有 key 使用 `iw2:` 前缀（可配置），并用 **hash tag `{queue}`** 保证同一队列的 key
-在 Redis Cluster 中落在同一 slot（Lua 脚本要求）。
+All keys use the `iw2:` prefix (configurable), and use the **hash tag `{queue}`** to ensure that keys for the same queue
+fall on the same slot in Redis Cluster (required by Lua scripts).
 
-| Key | 类型 | 说明 | TTL |
+| Key | Type | Description | TTL |
 |---|---|---|---|
-| `iw2:{orders}:stream` | Stream | 待执行 envelope | 不主动过期；监控积压 |
-| `iw2:{orders}:group` | consumer group | 所有 worker 共享 | - |
-| `iw2:{orders}:delayed` | ZSET | member=`delayId`，score=dueAt(ms) | - |
-| `iw2:{orders}:delayed:data` | HASH | delayId -> envelope bytes | 随 ZSET |
-| `iw2:{orders}:dlq` | Stream | 死信（envelope + error 元数据） | 可配置 |
-| `iw2:{orders}:meta` | HASH | registry fingerprint、schema 版本、配置指纹 | - |
-| `iw2:{orders}:fork:{forkId}` | HASH | fork 状态、计数、`version` | retention |
-| `iw2:{orders}:fork:{forkId}:tasks` | HASH | taskId -> task 状态/attempt/error（不含 payload） | retention |
-| `iw2:{orders}:fork:{forkId}:results` | LIST | 编码后的成功结果（按 sequence 追加） | retention |
-| `iw2:{orders}:fork:{forkId}:children` | SET | 链接子 fork | retention |
-| `iw2:{orders}:fork:{forkId}:events` | PUB/SUB | join 唤醒 / 取消广播 | - |
+| `iw2:{orders}:stream` | Stream | Envelopes pending execution | Does not expire proactively; monitor backlog |
+| `iw2:{orders}:group` | consumer group | Shared by all workers | - |
+| `iw2:{orders}:delayed` | ZSET | member=`delayId`, score=dueAt(ms) | - |
+| `iw2:{orders}:delayed:data` | HASH | delayId -> envelope bytes | Follows the ZSET |
+| `iw2:{orders}:dlq` | Stream | Dead letters (envelope + error metadata) | Configurable |
+| `iw2:{orders}:meta` | HASH | registry fingerprint, schema version, configuration fingerprint | - |
+| `iw2:{orders}:fork:{forkId}` | HASH | fork state, counts, `version` | retention |
+| `iw2:{orders}:fork:{forkId}:tasks` | HASH | taskId -> task state/attempt/error (excluding payload) | retention |
+| `iw2:{orders}:fork:{forkId}:results` | LIST | Encoded successful results (appended by sequence) | retention |
+| `iw2:{orders}:fork:{forkId}:children` | SET | Links to child forks | retention |
+| `iw2:{orders}:fork:{forkId}:events` | PUB/SUB | join wakeup / cancellation broadcast | - |
 
-说明：
+Notes:
 
-- `{orders}` 是 hash tag；所有 fork key 与队列 key 同 slot，Lua 可以原子操作。
-- 一个队列一个 slot 意味着该队列的负载集中在一个 Redis slot。规模更大时按队列名分片，
-  而不是把同一队列拆到多 slot（会失去原子性）。
-- fork key 在 settle 后设置 `EXPIRE`；未 settle 的 fork 也应有上限/告警，防止泄漏。
-- fork hash 中的 `version` 是结构类转换的乐观锁（`guard=REQUIRED` 时校验，见 §6/`docs/13` §5）；每次成功 `apply` 递增。
+- `{orders}` is the hash tag; all fork keys and queue keys are in the same slot, so Lua can operate atomically.
+- One queue per slot means the load of that queue is concentrated on one Redis slot. At larger scale, shard by queue name,
+  rather than splitting one queue across multiple slots (which would lose atomicity).
+- Fork keys get an `EXPIRE` set after settle; unsettled forks should also have a cap/alert to prevent leaks.
+- The `version` in the fork hash is the optimistic lock for structural transitions (validated when `guard=REQUIRED`, see §6/`docs/13` §5); it is incremented on each successful `apply`.
 
 ## 3. Envelope
 
-Stream 条目字段（避免大字段膨胀，payload 单独存放或直接作为字段）：
+Stream entry fields (avoid bloating large fields; the payload is stored separately or directly as a field):
 
 ```
 v=1
@@ -74,30 +73,30 @@ forkId=...
 type=order.enrich
 seq=42
 attempt=1
-payload=<base64/cbor bytes>          // 或 payloadKey 指向 HASH
+payload=<base64/cbor bytes>          // or payloadKey pointing to HASH
 submittedAt=169...
-deadline=169...                      // 可选
+deadline=169...                      // optional
 traceparent=...
 tags=...
 ```
 
-- payload 编码由 handler registry 中的 `inputType` 决定（CBOR 默认）。
-- 不传 Java 类名、不传 handler 代码；只传 `typeId`。
-- **禁止 Java 原生序列化**。
+- The payload encoding is determined by `inputType` in the handler registry (CBOR by default).
+- Do not pass Java class names, do not pass handler code; pass only `typeId`.
+- **Java native serialization is prohibited**.
 
-## 4. TaskBackendOps 映射
+## 4. TaskBackendOps Mapping
 
-| TaskBackendOps | Redis 实现 |
+| TaskBackendOps | Redis implementation |
 |---|---|
 | `claim` | `XREADGROUP GROUP ... STREAMS ... >` |
-| `renew` | `XCLAIM ... JUSTID` 重置 idle |
-| `ack` | `XACK`（可选 `XDEL`） |
-| `nack` | 延迟副本 / DLQ / 原消息 ack |
-| `snapshot` | 按投影读：fork hash（必读）+ 指定 task 字段（转换路径，单字段 `HGET`）；全量仅 status/收尾 |
-| `apply` | 一条 Lua：REQUIRED 时校验 version，应用 plan，递增 version（SKIP 免比对） |
-| `results` | `LRANGE` + 客户端按 sequence 排序 |
+| `renew` | `XCLAIM ... JUSTID` resets idle |
+| `ack` | `XACK` (optional `XDEL`) |
+| `nack` | Delayed copy / DLQ / ack of the original message |
+| `snapshot` | Projection read: fork hash (required) + specified task fields (transition path, single-field `HGET`); full read only for status/finalization |
+| `apply` | One Lua script: validate version when REQUIRED, apply the plan, increment version (SKIP skips the comparison) |
+| `results` | `LRANGE` + client sorts by sequence |
 | `schedule` | `ZADD delayed` + `HSET delayed:data` |
-| `watch` | `SUBSCRIBE` fork events；失败时轮询 |
+| `watch` | `SUBSCRIBE` fork events; poll on failure |
 | `publish` | `PUBLISH` fork events |
 
 ## 5. claim / renew / ack
@@ -108,65 +107,65 @@ XREADGROUP GROUP iw2:{orders}:group <instanceId>
            STREAMS iw2:{orders}:stream >
 ```
 
-- 优先级分道：stream 按 lane 分开（`iw2:{q}:stream:high|normal|low`，同 slot），consumer group 按 lane 建；worker claim 按 high→normal→low 顺序短超时轮询，高优先分道持续有货时低分道可能饿死。
-- consumer name：`instanceId`（pod 名 + 随机后缀）。
-- 同一 consumer group 的节点必须使用相同 handler registry fingerprint。
-- 每个 worker 有一个 renewer 调度器，每 `visibilityTimeout / 3`：
+- Priority lanes: streams are separated by lane (`iw2:{q}:stream:high|normal|low`, same slot), and consumer groups are built per lane; a worker claims by polling in high→normal→low order with short timeouts, and when the high-priority lane continuously has items the low lane may starve.
+- Consumer name: `instanceId` (pod name + random suffix).
+- Nodes in the same consumer group must use the same handler registry fingerprint.
+- Each worker has a renewer scheduler, every `visibilityTimeout / 3`:
 
 ```
 XCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId> 0 <id> JUSTID
 ```
 
-批量 pipeline。`XCLAIM` 重置 PEL 的 idle time；不续期则租约到期。
+Batch pipeline. `XCLAIM` resets the PEL idle time; without renewal the lease expires.
 
-- ack 由 `StandardTaskBroker.complete(Completion)` 在生命周期钩子之后调用；Redis 只执行
-  `XACK`。
+- ack is called by `StandardTaskBroker.complete(Completion)` after lifecycle hooks; Redis only executes
+  `XACK`.
 
-## 6. apply（核心原子边界）
+## 6. apply (core atomic boundary)
 
-`RedisTaskBackendOps.apply` 必须是一条 Lua 脚本——`guard=REQUIRED` 时脚本头校验 version（下）；`guard=SKIP`（完成类）跳过 version 比较，脚本内仍校验 attempt 与终态（`STALE`/`DUPLICATE` 直接返回，不算冲突），计数用 `HINCRBY` 原子增量、settle 在递减后同脚本判定（见 `docs/13` §5）：
+`RedisTaskBackendOps.apply` must be a single Lua script — when `guard=REQUIRED` the script header validates the version (below); when `guard=SKIP` (completion class) the version comparison is skipped, but attempt and terminal state are still validated inside the script (`STALE`/`DUPLICATE` are returned directly and do not count as conflicts), counts use atomic `HINCRBY` increments, and settle is determined in the same script after the decrement (see `docs/13` §5):
 
 ```lua
 -- KEYS[1] = fork hash
 -- ARGV[1] = expectedVersion
--- ARGV[2] = 编码后的 plan（或按 mutation 类型展开）
+-- ARGV[2] = encoded plan (or expanded by mutation type)
 local v = tonumber(redis.call('HGET', KEYS[1], 'version') or '0')
 if v ~= tonumber(ARGV[1]) then
   return redis.error_reply('CONFLICT')
 end
 
--- 按 plan 执行：
---   CreateFork    -> HSET fork hash（仅当 version=0）
+-- Execute according to the plan:
+--   CreateFork    -> HSET fork hash (only when version=0)
 --   Enqueue       -> XADD stream
 --   SetTask       -> HSET tasks hash
 --   AppendResult  -> RPUSH results list
 --   UpdateFork    -> HINCRBY / HSET fork hash
 --   WriteDeadLetter -> XADD dlq
---   LinkChild     -> SADD children + 父计数
---   CancelSubtree -> 递归标记（限制深度）
+--   LinkChild     -> SADD children + parent count
+--   CancelSubtree -> recursively mark (limit depth)
 
 redis.call('HINCRBY', KEYS[1], 'version', 1)
 return 1
 ```
 
-- 所有 key 必须同 slot；脚本只做状态判断与写入，不做网络/大对象操作。
-- 结果 bytes 先编码再进脚本。
-- 如果脚本中途失败，Redis 不会自动回滚；脚本应在执行前完成所有校验，
-  或使用补偿标记。设计上要求 plan 的 mutation 不会在运行时因类型错误失败。
-- `StandardForkLedger` 收到 `CONFLICT` 后重新 `snapshot`、重算 plan、有限次重试。
+- All keys must be in the same slot; the script only performs state checks and writes, no network/large-object operations.
+- Result bytes are encoded before entering the script.
+- If the script fails midway, Redis does not automatically roll back; the script should complete all validation
+  before execution, or use compensation markers. By design, plan mutations are required not to fail at runtime due to type errors.
+- After `StandardForkLedger` receives `CONFLICT`, it re-executes `snapshot`, recomputes the plan, and retries a bounded number of times.
 
 ### 6.1 submit plan
 
-`StandardForkLedger.onSubmit` 生成：
+`StandardForkLedger.onSubmit` generates:
 
 ```
-CreateFork(spec)                         // 仅首次
+CreateFork(spec)                         // only on the first time
 UpdateFork(pending+1, submitted+1, sequence)
-SetTask(taskId, QUEUED, sequence, idempotencyKey)   // task 记录（不含 payload）
+SetTask(taskId, QUEUED, sequence, idempotencyKey)   // task record (excluding payload)
 Enqueue(envelope)
 ```
 
-Redis `apply` 中：
+In Redis `apply`:
 
 ```lua
 local state = redis.call('HGET', KEYS[1], 'state')
@@ -182,13 +181,13 @@ redis.call('XADD', KEYS[2], '*', unpack(ARGV_ENVELOPE))
 return seq
 ```
 
-`apply` 脚本先执行 `CreateFork` 的 `HSETNX`（写入 OPEN、version=0），再执行上面的
-校验/提交片段；因此 state 一定存在。`seal()` 对空 fork 直接 DONE。
+The `apply` script first executes the `HSETNX` for `CreateFork` (writing OPEN, version=0), then executes the above
+validation/submission fragment; therefore state necessarily exists. `seal()` directly DONE's an empty fork.
 
 ### 6.2 onStart plan
 
-`StandardForkLedger.onStart` 生成 `SetTask(RUNNING, attempt, owner)`；
-Redis 的 `apply` 校验：
+`StandardForkLedger.onStart` generates `SetTask(RUNNING, attempt, owner)`;
+Redis `apply` validates:
 
 ```lua
 local forkState = redis.call('HGET', KEYS[1], 'state')
@@ -204,21 +203,21 @@ if tonumber(t.attempt) > tonumber(ARGV[2]) then
 end
 ```
 
-重投递时 attempt 由 worker 计算：`max(envelope.attempt, deliveryCount)`。
-terminal / stale 的投递直接 `XACK`，不执行。
+On redelivery, attempt is computed by the worker: `max(envelope.attempt, deliveryCount)`.
+Terminal / stale deliveries are `XACK`ed directly and not executed.
 
 ### 6.3 complete plan
 
-`StandardForkLedger.onSucceed` 生成：
+`StandardForkLedger.onSucceed` generates:
 
 ```
 SetTask(SUCCEEDED, attempt, finishedAt)
 AppendResult(sequence, resultBytes)
 UpdateFork(succeeded+1, pending-1)
-UpdateFork(DONE, settledAt)        // 条件：SEALED 且 pending == 0
+UpdateFork(DONE, settledAt)        // condition: SEALED and pending == 0
 ```
 
-Redis `apply` 中：
+In Redis `apply`:
 
 ```lua
 local t = cjson.decode(redis.call('HGET', KEYS[2], ARGV[1]) or '{}')
@@ -239,85 +238,85 @@ end
 return 'OK'
 ```
 
-然后 `StandardTaskBroker.complete(completion)` 执行 `XACK`。
+Then `StandardTaskBroker.complete(completion)` executes `XACK`.
 
 ### 6.4 retry plan
 
-`StandardForkLedger.onRetry` 生成：
+`StandardForkLedger.onRetry` generates:
 
 ```
 SetTask(READY, attempt+1, error, visibleAt)
 ```
 
-Redis `apply` 在同一脚本中：
+Redis `apply` in the same script:
 
-1. 校验 attempt；
-2. 写 tasks hash 的状态/error；
-3. `ZADD delayed dueAt delayId` + `HSET delayed:data delayId nextEnvelope`；
-4. 递增 version。
+1. validate attempt;
+2. write state/error to the tasks hash;
+3. `ZADD delayed dueAt delayId` + `HSET delayed:data delayId nextEnvelope`;
+4. increment version.
 
 ```lua
 redis.call('ZADD', KEYS[2], ARGV[1], ARGV[2])
 redis.call('HSET', KEYS[3], ARGV[2], ARGV[3])
 ```
 
-`pending` 不变。原消息由 `ack` 丢弃。
+`pending` is unchanged. The original message is discarded by `ack`.
 
 ### 6.5 fail plan
 
-`StandardForkLedger.onFail` 生成：
+`StandardForkLedger.onFail` generates:
 
 ```
 SetTask(FAILED/DEAD_LETTERED, attempt, error)
 WriteDeadLetter(envelope, error)
 UpdateFork(failed+1, pending-1)
-UpdateFork(DONE, settledAt)        // 条件：SEALED 且 pending == 0
+UpdateFork(DONE, settledAt)        // condition: SEALED and pending == 0
 ```
 
-Redis `apply` 在同一脚本中写 tasks hash、`XADD dlq`、更新计数、settle。
-这样 A13 的“DLQ 与 onFail 不一致”缺口由 `apply` 的原子性解决。
+Redis `apply` writes the tasks hash, `XADD dlq`, updates counts, and settles, all in the same script.
+Thus the A13 "DLQ inconsistent with onFail" gap is resolved by `apply` atomicity.
 
 ### 6.6 seal / link / cancel
 
-- `seal`：`UpdateFork(SEALED)`；若 `pending == 0` 同 plan 置 `DONE`。
-- `link`：`LinkChild(child)` + 父 `pending++/links++` + 子 `parent`；同 plan。
-- `cancel`：`UpdateFork(CANCELLED)` + `CancelSubtree`；Lua 递归 children，
-  限制深度；`PUBLISH` 事件由 `TaskBackendOps.publish` 或 plan 内完成。
-- 单任务取消：`SetTask(CANCELLED)` + `pending--`（若未开始），
-  `cancelRequested` 供 in-flight 检查。
+- `seal`: `UpdateFork(SEALED)`; if `pending == 0`, the same plan also sets `DONE`.
+- `link`: `LinkChild(child)` + parent `pending++/links++` + child `parent`; same plan.
+- `cancel`: `UpdateFork(CANCELLED)` + `CancelSubtree`; Lua recursively visits children,
+  with a depth limit; the `PUBLISH` event is completed by `TaskBackendOps.publish` or within the plan.
+- Single-task cancellation: `SetTask(CANCELLED)` + `pending--` (if not yet started),
+  `cancelRequested` for in-flight checks.
 
 ## 7. snapshot / results / join
 
-### 7.1 fork hash 字段
+### 7.1 fork hash fields
 
 ```
-version      乐观锁版本（结构类校验用）
+version      optimistic-lock version (for structural validation)
 state        OPEN | SEALED | DONE | CANCELLED
-pending      义务数（任务 + link）
+pending      number of obligations (tasks + link)
 submitted
-nextSequence 单调序列（join 结果排序）
+nextSequence monotonic sequence (join result ordering)
 succeeded
 failed
 cancelled
 links
 createdAt
 settledAt
-parent      父 forkId（可选）
+parent      parent forkId (optional)
 maxTasks
 resultMode
 ```
 
-`snapshot(fork, projection)` 按投影读取并返回不可变快照：转换路径只读 fork hash + 指定 task 字段；`SnapshotProjection.full()` 才一次性读 fork hash、tasks hash、children set、results 长度（仅 `status()`/join 收尾语义）。未知 fork 返回 `version=0` 空快照，投影同样适用。
-**投影读要求**：状态转换路径禁止全量读 tasks hash（O(n)/步），`snapshot` 应按投影返回（fork 计数/状态 + 本步 task 记录）；上文的全量读仅为 `status()` 与 join 收尾的语义定义。完成类转换对 fork `version` 的依赖可弱化（原子增量 + attempt 校验），结构性转换保留版本校验，以压测为准（见 `docs/13` §4）。
+`snapshot(fork, projection)` reads by projection and returns an immutable snapshot: the transition path reads only the fork hash + specified task fields; only `SnapshotProjection.full()` reads the fork hash, tasks hash, children set, and results length all at once (only for `status()`/join finalization semantics). An unknown fork returns an empty snapshot with `version=0`, and projection applies the same way.
+**Projection read requirement**: the state-transition path must not read the entire tasks hash (O(n) per step); `snapshot` should return by projection (fork counts/state + the task record for this step); the full read above is only the semantic definition for `status()` and join finalization. Dependency on the fork `version` for completion-class transitions can be weakened (atomic increments + attempt validation), while structural transitions retain version validation, subject to load testing (see `docs/13` §4).
 
-### 7.2 join 等待算法
+### 7.2 join waiting algorithm
 
 ```
 snapshot = ledger.snapshot(forkId)
 if snapshot.terminal: return build(snapshot)
 
 subscription = signalBus.subscribe(channel)
-snapshot = ledger.snapshot(forkId)        // 先订阅再读，避免丢唤醒
+snapshot = ledger.snapshot(forkId)        // subscribe before reading, to avoid lost wakeups
 if snapshot.terminal: return build(snapshot)
 
 loop until deadline:
@@ -328,22 +327,22 @@ loop until deadline:
 return partial(TIMED_OUT, snapshot)
 ```
 
-- pub/sub 可能丢消息，因此有 `joinPollInterval`（默认 2s）兜底。
-- `watch` 默认 no-op 时，直接轮询。
-- join **不删除** fork；多个等待者可同时 join；retention 到期后返回 `EXPIRED`。
-- 结果按 `sequence` 排序：`LRANGE results` 后解码并排序。
+- pub/sub may lose messages, so there is a `joinPollInterval` (default 2s) as a fallback.
+- When `watch` defaults to no-op, poll directly.
+- join does **not delete** the fork; multiple waiters can join simultaneously; after retention expires it returns `EXPIRED`.
+- Results are sorted by `sequence`: decode and sort after `LRANGE results`.
 
-### 7.3 结果存储
+### 7.3 Result storage
 
-- 仅在 `resultMode != NONE` 时 `RPUSH`。
-- 上限：`maxResultBytes` / fork `maxTasks`；超限 fatal，避免单个结果打爆 Redis。
-- `PER_TASK` 预留：任务终态在 `apply` 的 Lua 脚本内 `PUBLISH`（同一脚本，订阅者再读 ledger 必见终态），
-  频道 `fork:<forkId>/task:<taskId>/settled`、payload 只带 taskId/state；`TaskHandle` 等待后
-  从 tasks hash 读取状态/结果引用。publish 路径本期预留实现，subscribe/句柄是否进首版待议。
+- `RPUSH` only when `resultMode != NONE`.
+- Limits: `maxResultBytes` / fork `maxTasks`; exceeding them is fatal, to avoid a single result blowing up Redis.
+- `PER_TASK` reserved: the task terminal state is `PUBLISH`ed inside the `apply` Lua script (same script; a subscriber then re-reading the ledger is guaranteed to see the terminal state),
+  channel `fork:<forkId>/task:<taskId>/settled`, payload carries only taskId/state; after waiting, `TaskHandle`
+  reads state/result reference from the tasks hash. The publish path is reserved for implementation in this phase; whether subscribe/handle enters the first version is still under discussion.
 
-## 8. 延迟重试提升
+## 8. Delayed retry promotion
 
-scheduler = engine 后台的一个**周期提升循环线程**（`schedulerEnabled=true` 时启动）。Redis 本身没有定时器、到期不会自动搬运，必须有人周期性检查延迟 ZSET 并把到期副本搬回 stream。**默认由主 producer 层拉**：producer 副本可多开提升循环（多开也安全，Lua 原子保证一份副本只提升一次，空轮询成本可接受），这样主 producer 不再是单点。暂定如此；将来空转成本出问题，再加选主锁只留一个拉取者，接口不变。循环体：
+scheduler = a **periodic promotion loop thread** in the engine background (started when `schedulerEnabled=true`). Redis itself has no timer and does not automatically carry items over when they expire; someone must periodically check the delayed ZSET and move expired copies back to the stream. **By default the main producer layer pulls**: producer replicas may each run a promotion loop (running multiple is also safe; Lua atomicity guarantees a copy is promoted only once, and the cost of empty polling is acceptable), so the main producer is no longer a single point of failure. Tentatively so; if the idle-spin cost becomes a problem in the future, add a leader-election lock to leave only one puller, with the interface unchanged. Loop body:
 
 ```lua
 local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 50)
@@ -358,105 +357,105 @@ end
 return #ids
 ```
 
-- `schedulerEnabled=true` 的节点都运行；Lua 原子性保证同一条只提升一次。
-- 如果集群里没有 scheduler 节点，延迟重试不会前进；运维文档必须强调这一点。
+- All nodes with `schedulerEnabled=true` run; Lua atomicity guarantees the same item is promoted only once.
+- If the cluster has no scheduler node, delayed retries will not advance; operations documentation must emphasize this.
 
-## 9. 崩溃与 reclaim
+## 9. Crash and reclaim
 
-- worker 崩溃：renewer 停止，PEL 中条目 idle 超过 `visibilityTimeout`。
-- 任一 worker 可周期性执行：
+- Worker crash: the renewer stops, and PEL entries idle beyond `visibilityTimeout`.
+- Any worker may periodically execute:
 
 ```
 XAUTOCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId>
            <visibilityTimeoutMs> 0-0 COUNT 10
 ```
 
-- 被 reclaim 的消息排入本 worker；delivery count 增加；`onStart` 用 attempt fencing。
-- 若 delivery count 超过 `maxDeliveries`：`StandardForkLedger.onFail` 生成失败 plan，
-  `apply` 写 DLQ + 计数，然后 `XACK`。
-- 不需要手动恢复 API。
+- Reclaimed messages enter this worker's queue; delivery count increases; `onStart` uses attempt fencing.
+- If delivery count exceeds `maxDeliveries`: `StandardForkLedger.onFail` generates a failure plan,
+  `apply` writes the DLQ + counts, then `XACK`.
+- No manual recovery API is needed.
 
-## 10. 滚动升级与 handler 版本
+## 10. Rolling upgrade and handler versions
 
-- `meta` hash 保存 registry fingerprint。Engine 启动时比对，不一致 fail-fast。
-- 升级策略：
-  1. **oneshot 为常态时无升级问题**：每次 spawn 的 Job Pod 以当时模板镜像启动，天然是最新版；
-2. **PERMANENT 默认 B（先退役 drain、再换新）**：给旧 worker 置退役状态（`retire()`，不再 claim、
-     干完在途自退，进程内即线程终结），新版本以新 worker 补位——实际部署形态（Deployment 减容/
-     滚动更新如何配合）未定，滚动升级完整方案再议；
-  0. **发布顺序（前置）**：主 producer 总是先发布——新版主 producer 先起并更新队列 meta 指纹，
-     再退役旧 worker、起新 worker（meta 写入者规则见 `01` §5.4）。
-  3. 契约大改时换新类型名（如 `order.enrich2`），新旧类型并存注册，作为 A 方案保留。
-- consumer group 名称可携带版本（`iw2:{orders}:group:v2`），避免新旧节点争抢不兼容消息。
+- The `meta` hash stores the registry fingerprint. At engine startup it is compared, and inconsistency fails fast.
+- Upgrade strategy:
+  1. **When oneshot is the norm there is no upgrade problem**: each spawned Job Pod starts with the template image at that time, naturally the latest version;
+  2. **PERMANENT defaults to B (retire and drain first, then replace)**: put the old worker into retiring state (`retire()`, no longer claims,
+       finishes in-flight work and exits itself, i.e. thread termination within the process), and the new version fills in with new workers — the actual deployment shape (how Deployment scale-down/
+      rolling update coordinates) is undecided, and the complete rolling-upgrade plan is still under discussion;
+  0. **Release order (prerequisite)**: the main producer is always released first — the new-version main producer starts first and updates the queue meta fingerprint,
+      then old workers are retired and new workers started (meta writer rules see `01` §5.4).
+  3. When the contract changes substantially, switch to a new type name (e.g. `order.enrich2`), with old and new types co-registered, retained as option A.
+- Consumer group names may carry a version (`iw2:{orders}:group:v2`), to avoid new and old nodes competing for incompatible messages.
 
-## 11. 运维
+## 11. Operations
 
-**Redis 要求**
+**Redis requirements**
 
-- Redis 6.2+（`XAUTOCLAIM`）；推荐 7.x。
-- AOF 必须开 `always`（`everysec` 有最多约 1 秒的丢写窗口，与"不丢任务"的定案冲突）：
-  已确认的提交也可能在故障中丢失。**定案（用户）**：开 `appendfsync always`（最简单的强持久做法，代价是全机写吞吐下降）。注意它只覆盖单机崩溃窗口；主从切换的复制窗口另外在关键写（`criticalWrite=true` 的 submit/seal `apply` 后）执行 `WAIT <n> <超时>` 等副本确认，两者叠加才完整。
+- Redis 6.2+ (`XAUTOCLAIM`); 7.x recommended.
+- AOF must be set to `always` (`everysec` has a window of up to about 1 second of lost writes, conflicting with the decision of "no lost tasks"):
+  even confirmed commits may be lost in a failure. **Decision (user)**: enable `appendfsync always` (the simplest strong-durability approach, at the cost of reduced write throughput across the machine). Note it covers only the single-machine crash window; the replication window of master-replica failover is handled separately on critical writes (after the submit/seal `apply` with `criticalWrite=true`) by executing `WAIT <n> <timeout>` to wait for replica acknowledgement; the two together are complete.
 
-**配置归属（别混）**：`appendfsync` 是 Redis 服务端配置文件（`redis.conf`）的运维项，库代码至多启动时 `CONFIG GET` 后告警、不替你改；`WAIT` 的副本数/超时是 `RedisTaskBackendOps` 的后端配置（默认等 1 个副本），core 只标记哪些 plan 是关键写、不写死任何 Redis 参数。哨兵连接参数（master 名、哨兵节点列表）同样是后端配置经客户端设置传入。详见 `08-atomicity-and-invariants.md` §3。
-- Redis Cluster：hash tag 已保证同 slot；每队列一个 slot，按队列分片。
-- 连接池：同一 Redis 的多 engine 共享一个客户端/连接池（逻辑隔离只靠 queue 前缀），勿每 engine 各建一池（见 `docs/13` §6）。
-- 内存：stream 积压 + PEL + fork 状态/结果；必须设置 fork retention 与结果上限。
+**Configuration ownership (do not mix them up)**: `appendfsync` is an operations item in the Redis server configuration file (`redis.conf`); library code at most does `CONFIG GET` at startup and warns, it does not change it for you; the replica count/timeout for `WAIT` is backend configuration of `RedisTaskBackendOps` (default: wait for 1 replica), and core only marks which plans are critical writes and hard-codes no Redis parameters. Sentinel connection parameters (master name, sentinel node list) are likewise backend configuration passed in via the client. See `08-atomicity-and-invariants.md` §3.
+- Redis Cluster: hash tags already guarantee the same slot; one slot per queue, sharded by queue.
+- Connection pool: multiple engines against the same Redis share one client/connection pool (logical isolation relies only on the queue prefix); do not build a separate pool per engine (see `docs/13` §6).
+- Memory: stream backlog + PEL + fork state/results; fork retention and result limits must be set.
 
-**监控**
+**Monitoring**
 
-- `XLEN stream`、`XPENDING`（min/max id、consumer、idle）、`XINFO GROUPS`（lag）；
-- delayed ZSET 长度与最早 dueAt；
-- DLQ 长度；
-- fork open/pending 数与 join 等待时长；
-- reclaim 次数、delivery count 分布；
-- `apply` 冲突次数（版本竞争）。
+- `XLEN stream`, `XPENDING` (min/max id, consumer, idle), `XINFO GROUPS` (lag);
+- delayed ZSET length and earliest dueAt;
+- DLQ length;
+- fork open/pending counts and join wait duration;
+- reclaim counts, delivery count distribution;
+- `apply` conflict counts (version contention).
 
-**Stream 清理**
+**Stream cleanup**
 
-- 不要在仍有 pending 时盲目 `MAXLEN`/`XTRIM`；先 reclaim/ack，确认 PEL 后再清理。
-- 推荐不自动 trim，靠 ack + 监控；或使用保守上限并配合告警。
+- Do not blindly `MAXLEN`/`XTRIM` while there is still pending; reclaim/ack first, confirm PEL, then clean up.
+- Recommended: do not trim automatically, rely on ack + monitoring; or use a conservative cap together with alerts.
 
-**自动扩缩容**
+**Autoscaling**
 
-- v2 core 只定义 `WorkerBackendOps` 接口、不依赖 K8s 客户端；可选模块 `task-engine-k8s` 提供真实现（两种 kind 都是 Job-per-worker 建 Pod，差别只在 Pod 内 loop 是否常驻），或装 `NoOpWorkerBackendOps` 交给外部扩缩（如 Deployment + KEDA/HPA）。两种队列形态用同一份 worker 程序表达：
-  常驻队列用长驻 worker（`EAGER + PERMANENT`，可由库内后端增减 Job、也可外部托管 Deployment）；大任务队列按 backlog 拉起
-  oneshot Job（`LAZY + ONESHOT`，单任务单 Pod）。缩容时先 `pause`/drain，
-  让在途任务完成。进程内槽位管理见 `01` §5.2。
+- v2 core defines only the `WorkerBackendOps` interface and does not depend on a K8s client; the optional module `task-engine-k8s` provides the real implementation (both kinds build Pods with a Job-per-worker; the difference is only whether the loop inside the Pod is resident), or install `NoOpWorkerBackendOps` and hand scaling to an external mechanism (such as Deployment + KEDA/HPA). The two queue shapes are expressed with the same worker program:
+  a resident queue uses a long-running worker (`EAGER + PERMANENT`, scalable by adding/removing Jobs from the library backend, or externally hosted by a Deployment); a large-task queue pulls up
+  oneshot Jobs by backlog (`LAZY + ONESHOT`, one task per Pod). On scale-down, `pause`/drain first,
+  letting in-flight tasks complete. For in-process slot management see `01` §5.2.
 
-**安全**
+**Security**
 
-- Redis 不暴露公网；TLS + ACL；每个 engine 独立前缀；只允许受信 producer。
-- payload 使用 allow-list codec，禁止多态反序列化。
-- 对 payload/result 大小、fork maxTasks、retention 设置硬上限。
+- Redis is not exposed to the public network; TLS + ACL; each engine has an independent prefix; only trusted producers are allowed.
+- Payloads use an allow-list codec; polymorphic deserialization is prohibited.
+- Set hard caps on payload/result size, fork maxTasks, and retention.
 
-## 12. 保证与限制
+## 12. Guarantees and limitations
 
-**保证**
+**Guarantees**
 
-- at-least-once；终态任务不会因重投递被重复记账（fencing）。
-- 不变量：ack 之前，任务终态或下一份持久副本已经存在。
-- fork 仅在 pending 归零后 settle；join 幂等、可重复。
-- worker 崩溃后由租约 reclaim，无需人工恢复。
-- `apply` 的版本校验保证 plan 原子；冲突由 core 重算。
+- at-least-once; terminal tasks will not be double-counted due to redelivery (fencing).
+- Invariant: before ack, the task terminal state or the next durable copy already exists.
+- A fork settles only after pending reaches zero; join is idempotent and repeatable.
+- After a worker crash, reclaim is performed by the lease, with no manual recovery needed.
+- Version validation in `apply` guarantees plan atomicity; conflicts are recomputed by core.
 
-**不保证**
+**Not guaranteed**
 
-- exactly-once；
-- 严格 FIFO / 公平；
-- 跨队列原子性；
-- pub/sub 可靠投递（有 poll 兜底）；
-- Redis 整体不可用时的可用性（依赖 Redis HA）；
-- 时钟完全同步（关键顺序依赖 Redis 原子操作，不依赖节点时钟）。
+- exactly-once;
+- strict FIFO / fairness;
+- cross-queue atomicity;
+- reliable pub/sub delivery (there is a poll fallback);
+- availability when Redis is entirely unavailable (depends on Redis HA);
+- complete clock synchronization (critical ordering depends on Redis atomic operations, not on node clocks).
 
-## 13. 需要混沌测试覆盖的窗口
+## 13. Windows requiring chaos-test coverage
 
-| 场景 | 期望 |
+| Scenario | Expected |
 |---|---|
-| 执行成功、apply 已写、ack 前崩溃 | 消息重投；onStart 见终态 → ack，不重复记账 |
-| 延迟副本已写、ack 前崩溃 | 延迟消息提升后多执行一次；结果仍只记一次 |
-| worker 长时间 GC / 暂停 | 租约被他人 reclaim；原结果被 fencing 丢弃 |
-| Redis 主从切换 / 短暂不可用 | 客户端重试；至少一次；fork 不丢（AOF） |
-| 取消与成功并发 | 终态 first-writer-wins，只记一次 |
-| 子 fork 与父 fork 同时 settle | 父仅在子 link 完成后 DONE |
-| retention 到期后 join | 返回 EXPIRED，不抛未定义异常 |
-| 并发 submit/complete 版本冲突 | 一个 apply 成功，另一个重读 snapshot 后重试 |
+| Execution succeeded, apply already written, crash before ack | Message redelivered; onStart sees terminal state → ack, no double counting |
+| Delayed copy already written, crash before ack | Delayed message, after promotion, executes one extra time; result still recorded only once |
+| Worker long GC / pause | Lease reclaimed by another; original result discarded by fencing |
+| Redis master-replica failover / brief unavailability | Client retries; at-least-once; fork not lost (AOF) |
+| Cancellation and success racing | Terminal state first-writer-wins, recorded only once |
+| Child fork and parent fork settle simultaneously | Parent is DONE only after the child link completes |
+| join after retention expiry | Returns EXPIRED, does not throw an undefined exception |
+| Concurrent submit/complete version conflict | One apply succeeds, the other retries after re-reading snapshot |

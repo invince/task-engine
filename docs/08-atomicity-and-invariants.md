@@ -1,159 +1,159 @@
-# 08 - 原子性边界、不变量与注意事项
+# 08 - Atomicity boundaries, invariants, and notes
 
-> 本文把所有“必须一起成立”的操作集中列出，作为 core 与适配器的实现契约。
-> 设计原则：**状态以 ledger 为准，消息流以 broker 为准；每个跨两者的写操作要么在一个
-> 原子单元内完成，要么用一个明确的补偿/重放路径兜底。**
+> This document collects all operations that "must hold together" as the implementation contract for core and the adapters.
+> Design principle: **state follows the ledger, the message stream follows the broker; every write operation spanning both either completes within one
+> atomic unit, or is covered by an explicit compensation/replay path.**
 
-## 1. 需要原子性的操作
+## 1. Operations requiring atomicity
 
-“原子”指的是：中间状态不可见，崩溃后不会留下“一半”的结果。
+"Atomic" means: intermediate states are invisible, and a crash does not leave a "half" result behind.
 
-| # | 操作 | 必须一起成立 | 本地实现（`LocalTaskBackendOps`） | Redis 实现（`RedisTaskBackendOps`） |
+| # | Operation | Must hold together | Local implementation (`LocalTaskBackendOps`) | Redis implementation (`RedisTaskBackendOps`) |
 |---|---|---|---|---|
-| A1 | `fork.submit` | 检查 OPEN、maxTasks；`submitted++`、`pending++`、分配 sequence；消息入队 | 同一把 fork 锁 + 入队 | 单条 Lua（fork hash + XADD） |
-| A2 | `seal` 与并发 submit | 二者最多一个成功；seal 后 pending==0 立即 DONE | `apply` 锁内判定 | 单条 Lua |
-| A3 | `onStart` | 检查终态/取消/attempt；置 `RUNNING(attempt, owner)` | `apply` 锁内 | 单条 Lua |
-| A4 | `onSucceed` | 任务终态、结果追加、`succeeded++`、`pending--`、可能置 DONE、发事件 | `apply` 锁内 | 单条 Lua |
-| A5 | `onRetry` | 校验 attempt；记录 error、`attempt+1`；**pending 不变** | `apply` 锁内 | 单条 Lua |
-| A6 | `onFail` | 校验 attempt；置 FAILED、`pending--`、可能置 DONE | `apply` 锁内 | 单条 Lua |
-| A7 | 单任务取消 | `cancelRequested` 标记；未开始的任务 `pending--` 并终态 | `apply` 锁内 | 单条 Lua |
-| A8 | `fork.cancel` | fork 置 CANCELLED、递归标记 children、发广播 | `apply` 锁内递归 | 单条 Lua，所有 key 同 slot |
-| A9 | `link` | 父 `pending++`、`links++`、children 集合、子 `parent` 字段 | 父+子锁（固定顺序） | 单条 Lua |
-| A10 | 子 fork settle | 子终态 + 父 `pending--` + 可能父 DONE + 逐级传播 | `apply` 锁内递归 | 单条 Lua，限制深度 |
-| A11 | 延迟重试写入 | 延迟副本（dueAt + payload）持久化后，才 ack 原消息 | `apply` 写入延迟队列 | 单条 Lua（ZADD + HSET） |
-| A12 | 延迟重试提升 | 从 ZSET/HASH 取出 → 回到 stream，只提升一次 | `DelayQueue` 单消费者 | 单条 Lua |
-| A13 | 死信 | `onFail` + 写 DLQ + ack | `apply` 同锁内写 DLQ | 单条 Lua（终态 + DLQ） |
-| A14 | reclaim | 所有权转移 + `onStart` 重新判定；超 maxDeliveries 走死信 | reaper | `XAUTOCLAIM` + `apply` |
-| A15 | join | **先订阅再读快照**；之后事件或轮询 | `settled` future | SUBSCRIBE + snapshot + poll |
-| A16 | 结果保留清理 | 清理与 join 读取不能交错到“读到一半过期” | TTL cleaner 锁 | TTL/脚本，join 读快照 |
-| A17 | 生命周期钩子 | 在 ledger 终态写入之后、ack 之前执行；异常隔离，不改终态 | 锁外调用 | 脚本外调用 |
-| A18 | `apply(plan)` 并发 | 同一 fork 的 plan 串行化；结构类版本不匹配必须整体失败，完成类免版本比对靠 attempt+原子增量 | fork 锁 + version（结构类） | Lua 按 guard 校验 HASH version |
+| A1 | `fork.submit` | Check OPEN, maxTasks; `submitted++`, `pending++`, allocate sequence; message enqueued | One fork lock + enqueue | Single Lua (fork hash + XADD) |
+| A2 | `seal` and concurrent submit | At most one of the two succeeds; after seal, pending==0 immediately yields DONE | Judged inside the `apply` lock | Single Lua |
+| A3 | `onStart` | Check terminal state/cancelled/attempt; set `RUNNING(attempt, owner)` | Inside the `apply` lock | Single Lua |
+| A4 | `onSucceed` | Task terminal state, result appended, `succeeded++`, `pending--`, possibly set DONE, emit event | Inside the `apply` lock | Single Lua |
+| A5 | `onRetry` | Validate attempt; record error, `attempt+1`; **pending unchanged** | Inside the `apply` lock | Single Lua |
+| A6 | `onFail` | Validate attempt; set FAILED, `pending--`, possibly set DONE | Inside the `apply` lock | Single Lua |
+| A7 | Single-task cancel | `cancelRequested` flag; tasks not yet started get `pending--` and a terminal state | Inside the `apply` lock | Single Lua |
+| A8 | `fork.cancel` | Fork set CANCELLED, recursively flag children, emit broadcast | Recursive inside the `apply` lock | Single Lua, all keys in the same slot |
+| A9 | `link` | Parent `pending++`, `links++`, children set, child `parent` field | Parent+child locks (fixed order) | Single Lua |
+| A10 | Child fork settle | Child terminal state + parent `pending--` + possibly parent DONE + propagate level by level | Recursive inside the `apply` lock | Single Lua, depth-limited |
+| A11 | Delayed-retry write | Delayed copy (dueAt + payload) persisted before acking the original message | `apply` writes the delayed queue | Single Lua (ZADD + HSET) |
+| A12 | Delayed-retry promotion | Take from ZSET/HASH → back to stream, promoted exactly once | `DelayQueue` single consumer | Single Lua |
+| A13 | Dead letter | `onFail` + write DLQ + ack | Written to DLQ inside the same `apply` lock | Single Lua (terminal state + DLQ) |
+| A14 | reclaim | Ownership transfer + re-judged by `onStart`; exceeding maxDeliveries goes to dead letter | reaper | `XAUTOCLAIM` + `apply` |
+| A15 | join | **Subscribe before reading the snapshot**; events or polling afterward | `settled` future | SUBSCRIBE + snapshot + poll |
+| A16 | Result retention cleanup | Cleanup and join reads must not interleave into "read a half-expired result" | TTL cleaner lock | TTL/script, join reads a snapshot |
+| A17 | Lifecycle hooks | Executed after the ledger terminal state is written, before ack; exceptions isolated, terminal state unchanged | Called outside the lock | Called outside the script |
+| A18 | `apply(plan)` concurrency | Plans for the same fork are serialized; a structural version mismatch must fail as a whole, completion-class operations skip version comparison and rely on attempt+atomic increments | Fork lock + version (structural class) | Lua validates the HASH version per guard |
 
-补充：
+Supplementary:
 
-- A1 是**提交不变量**：消息在 broker 可见之前或同时，fork pending 已经增加。
-  不允许“消息先可见、pending 后增加”，否则 join 可能提前 settle。实现方式是
-  `StandardForkLedger.onSubmit` 生成含 `Enqueue` 的 `TransitionPlan`，由
-  `TaskBackendOps.apply` 一次原子写入。
-- A4 是**完成不变量**：结果与计数在同一原子单元里，否则会出现“有结果但 pending 未减”
-  或反之。实现方式是 `StandardForkLedger.onSucceed` 生成 plan，`apply` 一次写入。
-- A6/A13 失败路径同样必须先写终态、DLQ，再 ack；`apply` 把 `WriteDeadLetter`
-  与 `UpdateFork` 放在同一 plan，消除“终态已写、DLQ 缺失”的窗口。
-- A17 的钩子不改变终态；关键“完成通知”必须用 outbox 与终态同原子写入，不能只靠钩子。
-- A9/A10 的锁顺序必须固定（先父后子，或按 ForkId 排序），避免死锁。
-- **A18 是总边界**：`apply(plan)` 是唯一的跨对象写入口；`snapshot` 只读，
-  不产生副作用。版本冲突不是错误，由 core 重读并重算。
+- A1 is the **submit invariant**: fork pending has already been incremented before or at the same time as the message becomes visible in the broker.
+  "Message visible first, pending incremented later" is not allowed, otherwise join may settle early. The implementation is
+  `StandardForkLedger.onSubmit` generating a `TransitionPlan` containing `Enqueue`, written once atomically by
+  `TaskBackendOps.apply`.
+- A4 is the **completion invariant**: the result and the counts are in the same atomic unit, otherwise "result present but pending not decremented"
+  or vice versa occurs. The implementation is `StandardForkLedger.onSucceed` generating a plan, written once by `apply`.
+- The A6/A13 failure paths must likewise write the terminal state and DLQ before ack; `apply` puts `WriteDeadLetter`
+  and `UpdateFork` in the same plan, eliminating the "terminal state written, DLQ missing" window.
+- The A17 hooks do not change the terminal state; critical "completion notifications" must use the outbox written atomically with the terminal state, not rely on hooks alone.
+- The lock order for A9/A10 must be fixed (parent before child, or sorted by ForkId) to avoid deadlock.
+- **A18 is the overall boundary**: `apply(plan)` is the sole cross-object write entry point; `snapshot` is read-only
+  and has no side effects. A version conflict is not an error; core re-reads and recomputes.
 
-## 2. 全局不变量
+## 2. Global invariants
 
-实现和 TCK 都按这些断言验证：
+Implementation and the TCK verify against these assertions:
 
-| # | 不变量 |
+| # | Invariant |
 |---|---|
-| I1 | 每个义务（任务或 link）在父 fork 的 `pending` 中恰好计数一次 |
-| I2 | **ack 之前，任务终态或下一份持久副本必须已经存在** |
-| I3 | 每个 task/attempt 最多记录一次终态（attempt fencing） |
-| I4 | 每个成功任务最多追加一条结果，`sequence` 单调且可排序 |
-| I5 | fork 只在 `SEALED` 且 `pending==0` 时 settle；取消是唯一例外（立即终态） |
-| I6 | 不存在“消息已可见但 pending 未增加”的窗口 |
-| I7 | join 幂等；retention 内成功结果不可变；多个等待者结果一致 |
-| I8 | 参与同一 Lua 的所有 key 在同一 slot（Redis Cluster hash tag） |
-| I9 | `onStart` 的 `PROCEED` 是执行 handler 的唯一入口；其余返回一律直接 ack |
-| I10 | 结果解码只使用 registry 中声明的类型，不做任意多态反序列化 |
+| I1 | Each obligation (task or link) is counted exactly once in the parent fork's `pending` |
+| I2 | **Before ack, the task terminal state or the next persisted copy must already exist** |
+| I3 | Each task/attempt records a terminal state at most once (attempt fencing) |
+| I4 | Each successful task appends at most one result; `sequence` is monotonic and sortable |
+| I5 | A fork settles only when `SEALED` and `pending==0`; cancel is the only exception (immediate terminal state) |
+| I6 | There is no window where "the message is visible but pending has not been incremented" |
+| I7 | Join is idempotent; successful results within retention are immutable; multiple waiters get consistent results |
+| I8 | All keys participating in the same Lua are in the same slot (Redis Cluster hash tag) |
+| I9 | `PROCEED` from `onStart` is the sole entry point for executing a handler; all other returns ack directly |
+| I10 | Result decoding uses only types declared in the registry; no arbitrary polymorphic deserialization |
 
-## 3. 非原子窗口与兜底
+## 3. Non-atomic windows and fallbacks
 
-这些窗口是设计上接受的，但必须知道后果：
+These windows are accepted by design, but their consequences must be understood:
 
-| 窗口 | 后果 | 兜底 |
+| Window | Consequence | Fallback |
 |---|---|---|
-| submit 的 `apply` 已提交，客户端没收到回复 | 调用方重试可能**重复提交** | 调用方使用确定性 TaskId/幂等键；或接受重复（至少一次） |
-| `onSucceed` 的 plan 已 apply，ack 丢失 | 消息重投 | `onStart` 见终态 → 直接 ack |
-| 延迟副本已写，ack 前崩溃 | 延迟消息多执行一次 | attempt fencing，结果只记一次 |
-| `apply(plan)` 版本冲突 | 本次 plan 整体失败，无部分写入 | `StandardForkLedger` 重新 snapshot、重算、有限次重试 |
-| 取消与成功并发 | 二者都可能发生 | 终态 first-writer-wins；迟到的成功被忽略 |
-| worker 长时间 GC | 租约被他人 reclaim | fencing 丢弃旧结果 |
-| pub/sub 丢事件 | join 可能晚醒 | `joinPollInterval` 轮询兜底 |
-| retention 到期 | join 返回 `EXPIRED` | 提前设置足够 retention，或缩小 fork 粒度 |
-| 跨队列/跨 engine 操作 | 无原子性 | 用编排任务或 chain ledger，不在 core 内假装跨队列事务 |
-| 本地 JVM 崩溃 | 队列、fork、结果全丢 | 本地适配器定位为单进程/测试；生产用分布式 |
-| Redis AOF `everysec` 故障 | 可能丢最近约 1 秒写入 | 需要提交确认持久时用 `appendfsync always`，并接受性能代价 |
-| 节点时钟偏差 | 延迟时间略有偏差 | 关键顺序不依赖时钟；dueAt 只影响“多晚”，不影响“是否只执行一次” |
-| handler 副作用 | 至少一次会重复执行 | handler 必须幂等；用 `ctx.taskId()+ctx.attempt()` 做幂等键 |
+| submit's `apply` committed, client received no reply | Caller retry may **submit twice** | Caller uses a deterministic TaskId/idempotency key; or accepts duplication (at-least-once) |
+| `onSucceed`'s plan applied, ack lost | Message redelivered | `onStart` sees the terminal state → ack directly |
+| Delayed copy written, crash before ack | Delayed message executes one extra time | Attempt fencing; the result is recorded only once |
+| `apply(plan)` version conflict | This plan fails as a whole, no partial writes | `StandardForkLedger` re-snapshots, recomputes, and retries a bounded number of times |
+| Cancel and success concurrent | Either may happen | Terminal-state first-writer-wins; a late success is ignored |
+| Worker GCs for a long time | Lease reclaimed by another worker | Fencing discards the old result |
+| pub/sub drops an event | Join may wake late | `joinPollInterval` polling fallback |
+| Retention expires | Join returns `EXPIRED` | Set sufficient retention in advance, or narrow the fork granularity |
+| Cross-queue / cross-engine operations | No atomicity | Use an orchestration task or a chain ledger; do not pretend there is a cross-queue transaction inside core |
+| Local JVM crash | Queue, fork, and results all lost | Local adapter is positioned for single-process/testing; production uses distributed |
+| Redis AOF `everysec` failure | May lose roughly the last 1 second of writes | Use `appendfsync always` when commits must be durable, and accept the performance cost |
+| Node clock skew | Slight deviation in delay timing | Critical ordering does not depend on the clock; dueAt affects only "how late", not "whether it executes exactly once" |
+| Handler side effects | At-least-once executes repeatedly | Handler must be idempotent; use `ctx.taskId()+ctx.attempt()` as the idempotency key |
 
-## 4. 各适配器的实现要求
+## 4. Per-adapter implementation requirements
 
-### 4.1 本地（`LocalTaskBackendOps` + `Standard*`）
+### 4.1 Local (`LocalTaskBackendOps` + `Standard*`)
 
-- `StandardForkLedger` 的每个状态转换都生成 `TransitionPlan`；`LocalTaskBackendOps.apply`
-  在对应 `ForkRecord.lock` 内完成全部 mutation 并递增 version。锁内只做内存操作，
-  **不要在锁内执行 handler 或阻塞回调**。
-- `settled` future 在锁外 complete，避免回调反向获取锁导致死锁。
-- `LocalTaskBackendOps.claim` 必须把“从 ready 取出”和“登记 in-flight/租约”放在同一临界区；
-  否则 reaper 与 claim 之间会出现不可见状态。
-- `fork.cancel` 递归子 fork 时按固定顺序加锁（或先收集 ID 再逐个加锁）。
-- 本地没有持久化：进程崩溃即丢数据，这是定位差异，不是 bug。
-- 只有一套 `StandardTaskBroker`/`StandardForkLedger`/`StandardDelayScheduler`/
-  `StandardSignalBus`；不存在本地专属的四个实现。
+- Every state transition in `StandardForkLedger` generates a `TransitionPlan`; `LocalTaskBackendOps.apply`
+  completes all mutations inside the corresponding `ForkRecord.lock` and increments version. Only in-memory operations inside the lock;
+  **do not execute a handler or a blocking callback inside the lock**.
+- The `settled` future completes outside the lock, avoiding deadlock from a callback acquiring the lock in reverse.
+- `LocalTaskBackendOps.claim` must put "taking from ready" and "registering in-flight/lease" in the same critical section;
+  otherwise an invisible state appears between the reaper and claim.
+- When `fork.cancel` recursively cancels child forks, lock in a fixed order (or collect IDs first, then lock one by one).
+- There is no persistence locally: a process crash loses data — that is a positioning difference, not a bug.
+- There is only one set of `StandardTaskBroker`/`StandardForkLedger`/`StandardDelayScheduler`/
+  `StandardSignalBus`; there are no local-specific implementations of the four.
 
-### 4.2 Redis（`RedisTaskBackendOps` + `Standard*`）
+### 4.2 Redis (`RedisTaskBackendOps` + `Standard*`)
 
-- 所有多 key 脚本必须同 slot；队列 key、fork key、results、delayed 使用同一 hash tag。
-- `apply(plan)` 是一条 Lua：`guard=REQUIRED` 时先校验 `fork.version`（SKIP 跳过，见 `docs/13` §5），再执行全部 mutation 并递增 version；
-  冲突返回 `CONFLICT`，由 `StandardForkLedger` 重算。
-- 脚本只做状态判断与写入，不做网络/大对象操作；结果 bytes 先编码再进脚本。
-- `XAUTOCLAIM` 与 `onStart` 之间不是原子的：claimed 消息仍要经过 `onStart` fencing。
-- `XACK` 放在 `apply`（终态/延迟副本）之后；`XDEL` 可选，不能替代 PEL 清理。
-- `XTRIM`/`MAXLEN` 不能在仍有 pending 时盲目执行。
-- 主从切换 + `everysec` 有丢写窗口；对“提交必须持久”的场景需要显式配置。
-- 只有 `RedisTaskBackendOps`；不要为 Redis 复制一份 broker/ledger 状态机。
+- All multi-key scripts must be in the same slot; queue keys, fork keys, results, and delayed use the same hash tag.
+- `apply(plan)` is a single Lua: when `guard=REQUIRED`, first validate `fork.version` (SKIP skips it, see `docs/13` §5), then execute all mutations and increment version;
+  on conflict it returns `CONFLICT` and `StandardForkLedger` recomputes.
+- A script only does state checks and writes, not network/large-object operations; result bytes are encoded before entering the script.
+- `XAUTOCLAIM` and `onStart` are not atomic: a claimed message still goes through `onStart` fencing.
+- `XACK` goes after `apply` (terminal state/delayed copy); `XDEL` is optional and cannot substitute for PEL cleanup.
+- `XTRIM`/`MAXLEN` must not be executed blindly while there is still pending.
+- Primary-replica failover + `everysec` has a lost-write window; scenarios where "submission must be durable" need explicit configuration.
+- There is only `RedisTaskBackendOps`; do not copy a broker/ledger state machine for Redis.
 
-### 4.3 JDBC（`JdbcTaskBackendOps` + `Standard*`）
+### 4.3 JDBC (`JdbcTaskBackendOps` + `Standard*`)
 
-- `apply(plan)` 在一个数据库事务内完成：`UPDATE iw_fork ... WHERE version=?`，
-  affected rows = 0 → `ConflictException`；全部 mutation 成功后 `version++`。
-- `claim` 使用 `FOR UPDATE SKIP LOCKED`，租约时间使用数据库 `now()`。
-- 完成/重试/失败/死信/link 全部并入 `apply`，不要拆成两个事务。
-- handler 执行期间不持有事务；claim 与 apply 都是短事务。
-- `SignalBus` 默认 no-op + 轮询，不能依赖数据库通知保证正确性。
+- `apply(plan)` completes within one database transaction: `UPDATE iw_fork ... WHERE version=?`,
+  affected rows = 0 → `ConflictException`; after all mutations succeed, `version++`.
+- `claim` uses `FOR UPDATE SKIP LOCKED`, and lease time uses the database `now()`.
+- Completion/retry/failure/dead-letter/link all fold into `apply`; do not split them into two transactions.
+- No transaction is held while the handler executes; claim and apply are both short transactions.
+- `SignalBus` defaults to no-op + polling; correctness must not depend on database notifications.
 
-## 5. 设计上仍需确认的缺口
+## 5. Gaps still to be confirmed in the design
 
-这些问题当前文档没有给出最终答案，进入实现前要拍板：
+These questions have no final answer in the current documents and must be decided before implementation:
 
-> 统一跟踪见 。
+> Unified tracking see .
 
-1. **submit 幂等键**：`Fork.submit` 目前没有 idempotency key。客户端超时重试会重复提交。
-   建议在 `TaskOptions` 增加 `idempotencyKey`（或允许调用方指定确定性 `TaskId`），
-   backend 按 key 去重；本地同样按 key 去重。
-2. **取消后的迟到成功**：规则应明确为“终态 first-writer-wins，迟到成功不写结果、
-   不增加计数、直接 ack”；`JoinResult` 只包含取消前已成功的结果。
-3. **结果超限的失败路径**：`maxResultBytes` 超限应在 `onSucceed` 之前判定，
-   转成 fatal/DLQ，而不是“任务成功但结果无法保存”。
-4. **attach 到终态 fork**：`engine.attach(forkId)` 对 `DONE/CANCELLED/EXPIRED` 的行为
-   需要定义（建议只读快照或抛 `ForkClosedException`）。
-5. **AOF 配置**：`everysec` 的丢写窗口已写入 `03`/`11` 的运维说明；实现时仍需决定
-   是否提供 `appendfsync always` 的配置档与性能告警。
-6. **`PER_TASK` 结果引用**：tasks hash 只存结果引用还是内联结果，需要与
-   `maxResultBytes`、retention 一起定。
+1. **Submit idempotency key**: `Fork.submit` currently has no idempotency key. A client timeout retry will submit twice.
+   It is suggested to add `idempotencyKey` to `TaskOptions` (or allow the caller to specify a deterministic `TaskId`),
+   with the backend deduplicating by key; the local backend likewise deduplicates by key.
+2. **Late success after cancel**: the rule should be explicit — "terminal-state first-writer-wins; a late success writes no result,
+   increments no count, and acks directly"; `JoinResult` contains only results that succeeded before the cancel.
+3. **Failure path for oversized results**: `maxResultBytes` excess should be judged before `onSucceed`,
+   turning into fatal/DLQ, rather than "task succeeded but the result cannot be saved".
+4. **Attach to a terminal fork**: the behavior of `engine.attach(forkId)` for `DONE/CANCELLED/EXPIRED`
+   needs definition (suggested: read-only snapshot or throw `ForkClosedException`).
+5. **AOF configuration**: the `everysec` lost-write window is already written in the operations notes of `03`/`11`; at implementation time it still needs deciding
+   whether to provide an `appendfsync always` configuration profile and performance alerts.
+6. **`PER_TASK` result references**: whether the tasks hash stores only result references or inline results needs deciding together with
+   `maxResultBytes` and retention.
 
-已解决：
+Resolved:
 
-- **DLQ 原子性**：`WriteDeadLetter` 已并入 `onFail` 的 `TransitionPlan`，
-  与终态/计数在同一个 `apply` 中完成（A13）。
-- **本地 claim 临界区**：已写入 `02` §3.1 与本文 A18。
-- **跨 SPI 提交/完成原子性**：统一由 `TaskBackendOps.snapshot/apply` 承担。
+- **DLQ atomicity**: `WriteDeadLetter` is already folded into `onFail`'s `TransitionPlan`,
+  completing together with the terminal state/counts in the same `apply` (A13).
+- **Local claim critical section**: already written in `02` §3.1 and A18 of this document.
+- **Cross-SPI submit/complete atomicity**: uniformly borne by `TaskBackendOps.snapshot/apply`.
 
-## 6. 验证清单（TCK 必测）
+## 6. Verification checklist (must-test in the TCK)
 
-- [ ] submit 与 seal 并发：最多一个 submit 成功；seal 后空 fork 立即 DONE
-- [ ] 提交后立刻 join：不会因“pending 未加、消息已见”而提前返回
-- [ ] onSucceed 后 ack 前崩溃：重投不重复记账
-- [ ] 延迟副本写入后崩溃：最多多执行一次，不丢任务
-- [ ] onFail 与 DLQ 的失败注入（见 §1 A13）
-- [ ] 取消与成功竞态：终态只记一次
-- [ ] link 与父 settle 并发：父不会在 link 完成前 DONE
-- [ ] reclaim 与旧 worker 迟到结果：fencing 丢弃
-- [ ] join 与 retention 过期：返回 EXPIRED，不抛未定义异常
-- [ ] 同 fork 多等待者：结果一致、只唤醒不丢事件
-- [ ] 跨队列限制：不做跨队列原子承诺
+- [ ] Submit and seal concurrent: at most one submit succeeds; an empty fork settles to DONE immediately after seal
+- [ ] Join immediately after submit: does not return early due to "pending not yet added, message already visible"
+- [ ] Crash after onSucceed, before ack: redelivery does not double-account
+- [ ] Crash after the delayed copy is written: at most one extra execution, no lost task
+- [ ] Fault injection for onFail and DLQ (see §1 A13)
+- [ ] Cancel vs. success race: terminal state recorded only once
+- [ ] Link and parent settle concurrent: the parent does not reach DONE before the link completes
+- [ ] Reclaim and a late result from an old worker: fencing discards it
+- [ ] Join and retention expiry: returns EXPIRED, throws no undefined exception
+- [ ] Multiple waiters on the same fork: consistent results, wakes without lost events
+- [ ] Cross-queue limitation: no cross-queue atomicity promise

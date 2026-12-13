@@ -1,116 +1,115 @@
-# 13 - 高并发：锁、投影读、version 与存储上限
+# 13 - High concurrency: locks, projection reads, version, and storage ceilings
 
-> 本文汇总高并发结论（与 `01` §4.0/§5 配套阅读）。
-> 前提画像：生产约 50 个 pool，Redis 模式只有 1 个主 pool（量小），其余为 JVM 内本地 pool，
-> 任务最终入库。本文是**前瞻设计**：当前量级下不构成问题，但接口必须现在定对，
-> 深层优化以压测为准（见 §9）。规范性条文在 `01` §4.0，本文解释原因与代价。
+> This document summarizes the high-concurrency conclusions (read together with `01` §4.0/§5).
+> Assumption profile: production has roughly 50 pools; in Redis mode only 1 is a main pool (small volume), the rest are in-JVM local pools,
+> and tasks are eventually persisted. This document is a **forward-looking design**: at the current scale it is not a problem, but the interfaces must be decided correctly now,
+> and deeper optimizations follow load tests (see §9). The normative provisions are in `01` §4.0; this document explains the reasons and costs.
 
-## 1. 基本模型（fork / state / pending）
+## 1. Basic model (fork / state / pending)
 
-- **Fork** = 一次 fork/join 的批次作用域：`OPEN`（收任务中）→ `SEALED`
-  （已关门）→ `DONE`（pending 归零后终态）或随时 `CANCELLED`。
-- **pending** = 数字：该 fork 里未终态任务数（+ 扩展期的子 fork link 数，v2.0 只计任务）。
-  重试中的任务仍计入（join 不假空闲）；`seal` 后 pending 归零即 settle。
-- **fork 头计数读频**（`01` §3.7、`03` §7.1）：`pending`、`state` 每转换 + join 轮询必读；
-  `version` 结构类读；`submitted/nextSequence` 每次 submit；`succeeded/failed/cancelled`
-  只写增量、收尾/join 时读。
-- **task hash（状态表）**：Redis `fork:{id}:tasks` 一 task 一 field（状态/attempt/错误/序号/
-  幂等键），不存 payload（在 stream）、不存结果值（在 results）。作用：按 taskId 查状态、
-  fencing 比对、去重、拼 join 失败列表，随 fork retention 整组删除。
+- **Fork** = the batch scope of one fork/join: `OPEN` (accepting tasks) → `SEALED`
+  (closed) → `DONE` (terminal state once pending reaches zero) or `CANCELLED` at any time.
+- **pending** = a number: the count of non-terminal tasks in this fork (plus, in the extension phase, child fork link counts; v2.0 counts only tasks).
+  A retrying task still counts (join is not spuriously idle); once pending reaches zero after `seal`, it settles.
+- **Fork-header count read frequency** (`01` §3.7, `03` §7.1): `pending` and `state` are read on every transition and on every join poll;
+  `version` is read for structural-class operations; `submitted/nextSequence` on every submit; `succeeded/failed/cancelled`
+  are written as increments only, and read at wrap-up/join time.
+- **Task hash (state table)**: Redis `fork:{id}:tasks`, one field per task (state/attempt/error/sequence/
+  idempotency key); stores no payload (that is in the stream) and no result values (those are in results). Purpose: look up state by taskId,
+  fencing comparison, deduplication, assembling the join failure list, deleted as a whole with the fork's retention.
 
-## 2. 锁模型：单 fork 一把锁，只锁写
+## 2. Lock model: one lock per fork, write-only locking
 
-- **一把锁罩住 fork 头**：pending 更新、state/seal、计数、settle 判定全在同一原子边界。
-  不能拆两把（pending 一把、state 一把会重现 §3 的 seal 竞态）。数据布局上 pending 是独立字段，
-  同步域与 fork 头共享。三后端分别为：本地 `ForkRecord.lock`、Redis Lua 串行执行、
-  JDBC fork 行锁。粒度是单个 fork，多 fork 互不阻塞。
-- **只锁 update**：join 的读与等待不持锁。读快照要求瞬时一致（state+pending+version 同瞬间），
-  本地读时短暂拿锁拷贝即放，Redis/JDBC 靠单命令/单行 SELECT 天然一致；等待循环在锁外。
-- **读不需要强一致**：join 轮询晚几毫秒无所谓——最终翻 DONE 的是锁内判定
-  （sealed && pending==0），不是锁外读到的旧值。未 seal 时 pending=0 也不会误判完成。
-- **死锁边界**：同线程重入靠 `ReentrantLock`；临界区只做字段增减，不跑 handler、不阻塞回调
-  （settle 通知在锁外）；跨 fork 操作（扩展启用时的 link 父子、cancel 子树）用全局固定锁序（`08` A9/A10）。
+- **One lock covers the fork header**: pending updates, state/seal, counts, and the settle decision are all within the same atomic boundary.
+  It must not be split into two locks (one for pending, one for state would reproduce the seal race of §3). In the data layout, pending is an independent field
+  sharing the synchronization domain with the fork header. The three backends are respectively: local `ForkRecord.lock`, Redis Lua serialized execution,
+  and a JDBC fork row lock. Granularity is a single fork; multiple forks never block each other.
+- **Lock writes only**: join reads and waiting hold no lock. A read snapshot requires instantaneous consistency (state+pending+version at the same instant),
+  locally a brief lock-taking copy then release, Redis/JDBC naturally consistent via a single command/single-row SELECT; the wait loop is outside the lock.
+- **Reads need no strong consistency**: join polling being a few milliseconds late does not matter — what finally flips it to DONE is the in-lock decision
+  (sealed && pending==0), not an old value read outside the lock. With pending=0 before seal, completion is still not misjudged.
+- **Deadlock boundary**: same-thread reentry relies on `ReentrantLock`; the critical section only does field increments/decrements, runs no handler, and blocks on no callback
+  (settle notifications are outside the lock); cross-fork operations (parent-child links and subtree cancels when the extension is enabled) use a global fixed lock order (`08` A9/A10).
 
-## 3. seal 竞态
+## 3. The seal race
 
-seal 与 submit 并发：谁先进原子边界谁生效。submit 先赢 → seal 只关门（`SEALED`，等这个
-任务再 settle）；seal 先赢 → submit 抛 `ForkClosedException`，不悄悄入队。
-危险时序是“读 OPEN/pending=0 后被 submit 插队、fork 已 DONE 任务才入队”——
-原子边界（Redis Lua 判 state、本地锁、JDBC `WHERE state='OPEN'`）消除这个窗口。
-注意 `join()` 默认自动 seal：还有别的线程在提交时，协调者用显式 `seal()` 或 `autoSeal=false`。
+Seal and submit concurrent: whoever enters the atomic boundary first wins. Submit wins first → seal only closes the gate (`SEALED`, waits for this
+task before settling); seal wins first → submit throws `ForkClosedException`, never enqueues quietly.
+The dangerous timing is "read OPEN/pending=0, then a submit cuts in, the fork is already DONE and the task is only then enqueued" —
+the atomic boundary (Redis Lua judging state, the local lock, JDBC `WHERE state='OPEN'`) eliminates this window.
+Note `join()` automatically seals by default: when other threads are still submitting, the coordinator uses an explicit `seal()` or `autoSeal=false`.
 
-## 4. snapshot 投影读（问题 1，已定案）
+## 4. Snapshot projection reads (question 1, decided)
 
-每次转换都要 snapshot（`LedgerPolicy` 纯函数吃快照），但 90% 只需 fork 头 + 单条 task：
+Every transition needs a snapshot (`LedgerPolicy` as a pure function consumes the snapshot), but 90% needs only the fork header + a single task:
 
-| 触发 | 需要 fork 的 | 需要 task 的 |
+| Trigger | Needs of the fork | Needs of the task |
 |---|---|---|
-| onSubmit | state、submitted/maxTasks、nextSequence | 按幂等键查存在性 |
-| onStart | state（CANCELLED?） | 本条（终态？attempt？） |
-| onSucceed/onRetry/onFail | 计数、state（settle） | 本条（attempt/终态） |
-| seal | state、pending | 无 |
-| 单任务 cancel | state | 本条 |
-| fork.cancel | state | children 集合（少有全量） |
-| join 轮询 | 计数、state/version | 无（收尾组装才全量） |
+| onSubmit | state, submitted/maxTasks, nextSequence | Existence check by idempotency key |
+| onStart | state (CANCELLED?) | This one (terminal? attempt?) |
+| onSucceed/onRetry/onFail | counts, state (settle) | This one (attempt/terminal state) |
+| seal | state, pending | None |
+| Single-task cancel | state | This one |
+| fork.cancel | state | Children set (rarely the full set) |
+| Join polling | counts, state/version | None (full set only when assembling at wrap-up) |
 
-接口已改 `01` §4.0：`snapshot(fork, SnapshotProjection)`，工厂 `forkOnly()/task(id)/full()`；
-单参重载保留 `full()` 仅供 status/join 收尾。转换路径全量读 tasks 是 O(n)/步，
-大 fork 下禁止作为默认路径（`03` §7.1）。apply 内重读校验（见 §5）与投影读不矛盾：
-apply 不信任快照，在原子边界内重新判 state/attempt。
+The interface has been changed in `01` §4.0: `snapshot(fork, SnapshotProjection)`, factories `forkOnly()/task(id)/full()`;
+the single-parameter overload retains `full()` only for status/join wrap-up. Reading all tasks on the transition path in full is O(n) per step,
+and is forbidden as the default path for large forks (`03` §7.1). Re-reading and validating inside apply (see §5) does not contradict projection reads:
+apply does not trust the snapshot and re-judges state/attempt inside the atomic boundary.
 
-## 5. version 与 guard（问题 2）
+## 5. Version and guard (question 2)
 
-- version 是 fork 头的乐观锁计数：**每次 apply 成功 +1**（guard=SKIP 也递增只免比较），
-  失败不递增；claim/renew/ack/延迟提升不改变它。
-- 冲突范围只是 **fork 头可变字段**（state/计数/nextSequence/maxTasks/links）。
-  task 记录按 taskId 分条，A/B 处理不同 task 在 task 级零冲突（重投递由 attempt fencing 管）。
-- 按转换拆 guard（`01` §4.0）：结构类（create/submit/seal/link/fork.cancel）`REQUIRED`
-  版本校验，冲突 → 投影重读、重算、有限次退避；完成类（onStart/onSucceed/onRetry/onFail、
-  单任务 cancel）`SKIP`——计数靠 apply 内原子增量、条件不符返回领域结果
-  （`STALE`/`DUPLICATE`/`SKIP_*`）、settle 在递减后同脚本判定，零冲突重试。
-- sequence 只在 submit 分配，完成类不抢号。观察：`worker.apply.conflicts` 只记 REQUIRED。
-- 原则不变：pending 是单独的原子增量字段，读容忍旧值，锁内判定说了算（§2）。
+- Version is the fork header's optimistic-lock counter: **+1 on every successful apply** (guard=SKIP also increments, only skipping the comparison),
+  not incremented on failure; claim/renew/ack/delayed promotion do not change it.
+- The conflict scope is only the **fork header's mutable fields** (state/counts/nextSequence/maxTasks/links).
+  Task records are split per taskId, so A/B handling different tasks has zero task-level conflicts (redelivery is governed by attempt fencing).
+- Split the guard by transition (`01` §4.0): structural class (create/submit/seal/link/fork.cancel) `REQUIRED`
+  version validation, conflict → projection re-read, recompute, bounded backoff; completion class (onStart/onSucceed/onRetry/onFail,
+  single-task cancel) `SKIP` — counts rely on atomic increments inside apply, a condition mismatch returns a domain result
+  (`STALE`/`DUPLICATE`/`SKIP_*`), settle is judged in the same script after the decrement, zero-conflict retries.
+- Sequence is allocated only at submit; the completion class does not contend for numbers. Observation: `worker.apply.conflicts` records only REQUIRED.
+- The principle is unchanged: pending is a separate atomic-increment field, reads tolerate old values, the in-lock decision rules (§2).
 
-## 6. Redis 负载
+## 6. Redis load
 
-- 每 attempt 往返：submit 1 次 apply，worker claim/onStart/完成/ack 各 1，续租批量 pipeline。
-  已收敛到目标值。同 fork 高并行时开销在串行排执行，不是错误。
-- **结构上限**：一队列同 slot，全部 Lua 由单个 Redis 线程串行执行。超量级只能拆队列
-  （多 engine + 路由；同一队列不拆 slot），或换后端。
-- **AOF**：`appendfsync everysec` 默认（崩溃最多丢约 1 秒已确认写）；`always` 吞吐腰斩，
-  只给强持久队列。丢写窗口见 `08` §3。
-- **内存**：stream 条目 ack 后仍保留到 trim；results/DLQ 各一份副本；靠 `NONE` 模式、
-  retention、`maxResultBytes`、trim 控制。
-- **连接池**：同 Redis 多 engine 共享一个客户端/连接池，backend 只按 queue 分命名空间。
-- **批量 submit**：每次一 apply 是当前形态；大批量可用一个 plan 带多条 `Enqueue`
-  一次落盘，属实现期优化，压测验证（`04` §1.3）。
+- Round trips per attempt: submit is 1 apply, worker claim/onStart/completion/ack 1 each, renewal batched via pipeline.
+  Already converged to the target value. With high parallelism on the same fork, the cost is serialized queueing execution, not an error.
+- **Structural ceiling**: one queue, one slot, all Lua executed serially by a single Redis thread. Beyond scale, only splitting queues works
+  (multiple engines + routing; the same queue does not split slots), or switching backends.
+- **AOF**: `appendfsync everysec` is the default (a crash loses at most about 1 second of confirmed writes); `always` halves throughput,
+  reserved for strongly durable queues. See `08` §3 for the lost-write window.
+- **Memory**: stream entries are retained until trim even after ack; results/DLQ each hold a copy; controlled via the `NONE` mode,
+  retention, `maxResultBytes`, and trim.
+- **Connection pool**: multiple engines on the same Redis share one client/connection pool; the backend namespaces only by queue.
+- **Batch submit**: one apply per batch is the current shape; large batches can use one plan carrying multiple `Enqueue` items
+  persisted at once — an implementation-period optimization, verified by load tests (`04` §1.3).
 
-## 7. 大 fork 治理：maxTasks 与 chunk
+## 7. Large-fork governance: maxTasks and chunks
 
-- task 状态表随 fork 内任务数线性增长（每 field 含字典开销，超阈值编码转换后更贵）；
-  写入单条 O(1) 不受影响，贵的是存储与（已由投影读消除的）全量读。
-- `maxTasks` 是**硬上限**：满了 submit 抛异常，ledger 不自动滚动。调用方拆批：
-  预先切片（各 fork 独立 join 后应用层拼接）或流式接近上限主动 seal 开新 fork。
-- 类比数据库 partition：分摊单块成本相同；不同在无透明跨块查询，
-  聚合在应用/路由层（`RoutedFork`），retention/终态各 fork 独立。
-- retention 自 settle 起算（非创建）：DONE 后 task 记录保留完整（重复 join 的失败列表、
-  重投递去重、按判断键查询依赖它），到期整组删；未 settle 的 fork 靠上限/告警防泄漏。
-  剩余内容见 `01` §3.4（紧凑记录格式）。
+- The task state table grows linearly with the number of tasks in a fork (each field carries dictionary overhead, more expensive after encoding conversion past a threshold);
+  writing a single entry stays O(1), unaffected; what is expensive is storage and (the full read already eliminated by projection reads).
+- `maxTasks` is a **hard cap**: when full, submit throws; the ledger does not roll over automatically. The caller splits batches:
+  pre-slice (each fork joined independently, then stitched at the application layer) or, in streaming, proactively seal and open a new fork near the cap.
+- Analogous to database partitions: the per-block cost is amortized the same way; the difference is there is no transparent cross-block query,
+  aggregation happens at the application/routing layer (`RoutedFork`), and retention/terminal states are per-fork independent.
+- Retention counts from settle (not from creation): after DONE, task records are retained in full (the repeated-join failure list,
+  redelivery deduplication, and by-judgment-key queries depend on them), deleted as a whole at expiry; an unsettled fork relies on caps/alerts to prevent leaks.
+  Remaining content is in `01` §3.4 (compact record format).
 
-## 8. 本地档差异
+## 8. Local-profile differences
 
-同一契约在本地版的表现：fork 锁串行 apply、`snapshot` 投影过滤拷贝（改后锁内拷贝量下降）、
-投影读同样适用；有界队列 `BLOCK` 时注意生产者与 join 互锁风险见 `02` §9。
-本地无跨进程持久化，JVM 退出全丢（定位如此，非高并发问题）。
+How the same contract behaves in the local variant: the fork lock serializes apply, `snapshot` projection-filters and copies (copy volume inside the lock drops after the change),
+projection reads apply likewise; with a bounded queue `BLOCK`, producer/join deadlock risk see `02` §9.
+There is no cross-process persistence locally; everything is lost on JVM exit (by positioning, not a high-concurrency problem).
 
-## 9. 验证门槛与未决项
+## 9. Verification thresholds and open items
 
-压测基线（`04` §1.3）：小任务吞吐随并发变化、fork 规模 1k/10k/100k 的内存与 join 时间、
-Redis 每任务往返、payload 大小影响。重点指标：`worker.apply.conflicts`（REQUIRED 类）、
-单 slot Lua 排队延迟、投影读前后对照。
+Load-test baseline (`04` §1.3): how small-task throughput varies with concurrency, memory and join time at fork scales of 1k/10k/100k,
+Redis round trips per task, payload-size impact. Key metrics: `worker.apply.conflicts` (REQUIRED class),
+single-slot Lua queueing latency, before/after comparison of projection reads.
 
-待决：guard 方案的压测验证结论；bulk submit 的 plan 合并；
-流式 `ResultSink`（大 fork 结果不全量进内存）；JDBC 大 fork 计数热点 shard
-（`11` §11）；task 记录紧凑编码；stream trim 策略与
-retention 默认值。
-
+Open: load-test verification conclusions for the guard scheme; plan merging for bulk submit;
+streaming `ResultSink` (large-fork results not fully loaded into memory); the JDBC large-fork count hotspot shard
+(`11` §11); compact task-record encoding; stream trim strategy and
+retention defaults.

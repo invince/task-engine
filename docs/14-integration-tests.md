@@ -1,60 +1,60 @@
-# 14 - 测试清单（已测 feature 盘点）
+# 14 - Test checklist (inventory of tested features)
 
-> 记录仓库当前所有自动化测试覆盖的 feature 与后端，作为回归对照表。
-> 测试顺序定案见 `04` §1（实现+单测 → demo 验证 → Testcontainers → conformance 收尾）。
+> Records every feature and backend currently covered by the repository's automated tests, as a regression comparison table.
+> The test-order decision is in `04` §1 (implementation + unit tests → demo verification → Testcontainers → conformance to close out).
 
-## 运行方式
+## How to run
 
 ```bash
-mvn test                                   # 全 reactor（core/local/redis/k8s/codec/starter/demo）
-mvn -pl task/task-redis -am test           # 只跑 Redis 集成（需要本机 Docker）
+mvn test                                   # whole reactor (core/local/redis/k8s/codec/starter/demo)
+mvn -pl task/task-redis -am test           # Redis integration only (needs local Docker)
 mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 ```
 
-- Redis 相关测试用 Testcontainers 拉 `redis:7-alpine`，固定映射端口 `16379`，Ryuk 已禁用（本机 Docker 端口分配不稳定），容器由测试类自己启停；
-- 其余模块测试无外部依赖（K8s 后端用 fake JobApi，不连真集群）。
+- Redis-related tests use Testcontainers to pull `redis:7-alpine`, with a fixed mapped port `16379` and Ryuk disabled (local Docker port allocation is unstable); containers are started and stopped by the test classes themselves;
+- the other modules' tests have no external dependencies (the K8s backend uses a fake JobApi and does not connect to a real cluster).
 
-## Feature 集成矩阵（同一套场景 × 两后端）
+## Feature integration matrix (same scenarios × two backends)
 
-用例类：`demo` 模块的 `FeatureIntegrationTest`，参数化枚举 `Backend { LOCAL, REDIS }`。
-每个场景在两个后端各跑一遍，断言完全相同——这是当前替代 TCK 的跨后端一致性验证。
+Test class: `FeatureIntegrationTest` in the `demo` module, parameterized enum `Backend { LOCAL, REDIS }`.
+Each scenario runs once on each backend with identical assertions — this is currently the cross-backend consistency verification substituting for the TCK.
 
-| # | Feature 场景 | 断言要点 | LOCAL | REDIS |
+| # | Feature scenario | Assertion essentials | LOCAL | REDIS |
 |---|---|---|---|---|
-| IT-01 | submit → join 全成功 | 结果按提交顺序、×2 结果正确 | ✓ | ✓ |
-| IT-02 | 可重试失败后成功（retry） | attempts=2、第二次结果正确（Redis 走延迟提升） | ✓ | ✓ |
-| IT-03 | fatal 失败进 DLQ | failures=1、broker 状态 deadLetters ≥ 1 | ✓ | ✓ |
-| IT-04 | 暂停时 cancel 整 fork | state=CANCELLED、handler 从未执行 | ✓ | ✓ |
-| IT-05 | 优先级 claim 顺序（低先提交、高后提交，单槽位串行化在 LocalBehaviorTest 严格断言序；本矩阵只断言均完成） | 两条均完成 | ✓ | ✓ |
+| IT-01 | submit → join all succeed | Results in submission order, ×2 results correct | ✓ | ✓ |
+| IT-02 | Succeed after a retryable failure (retry) | attempts=2, second result correct (Redis goes through delayed promotion) | ✓ | ✓ |
+| IT-03 | Fatal failure enters DLQ | failures=1, broker status deadLetters ≥ 1 | ✓ | ✓ |
+| IT-04 | Cancel the whole fork while paused | state=CANCELLED, handler never executed | ✓ | ✓ |
+| IT-05 | Priority claim order (low submitted first, high submitted later; single-slot serialization strictly asserts order in LocalBehaviorTest; this matrix asserts only that both complete) | Both complete | ✓ | ✓ |
 
-配套的简易 demo 验收在 `LocalDemoTest`（数字 ×2 求和输出），不属于本矩阵。
+The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum output) and is not part of this matrix.
 
-## 已有测试盘点（按模块）
+## Inventory of existing tests (by module)
 
-| 模块 | 测试类 | 数量 | 覆盖内容 |
+| Module | Test class | Count | Coverage |
 |---|---|---|---|
-| core | `LedgerPolicyTest` | 7 | submit 分配序号、sealed 拒绝、SKIP 判定、成功 settle、重试状态与延迟副本、失败写 DLQ、空 fork seal |
-| core | `RetryPolicyTest` | 5 | 指数退避与封顶、attempt 边界、none/fixed、参数校验 |
-| core | `EngineConfigTest` | 5 | 默认值、concurrency 别名、EAGER 组合校验、queue 必填 |
-| core | `HandlerRegistryTest` | 4 | 重复 typeId 拒绝、未知类型、指纹稳定性（注册序无关）与敏感性（schema/codec/集合） |
-| core | `LifecycleChainTest` | 3 | 钩子顺序（engine 先行 / afterExecute 反向卸载）、终态钩子失败隔离、beforeExecute 失败透传 |
-| task-local | `LocalEngineTest` | 6 | 顺序结果、重试成功、fatal 进 failures、幂等重提交不重复执行、call 单结果、暂停下 cancel 不执行 |
-| task-local | `LocalBehaviorTest` | 11 | 空 fork、seal 后提交被拒、未知类型拒绝、maxTasks 拒绝、NONE 模式、优先级领取序、FAIL_FAST 快返而慢任务在途、WAIT_ALL 收双失败、deadline 过期不执行、retention 到期 EXPIRED、双 engine 指纹冲突启动失败 |
-| task-local | `WorkerPullBehaviorTest` | 4 | EAGER 预拉、LAZY PERMANENT 按需拉且闲置复用、LAZY ONESHOT 一任务一槽位退出、显式 requestWorker bootstrap |
-| task-local | `RoutedEngineTest` | 6 | 路由规则命中、fallback、explain 不提交、决策落账（目标后端 TaskRecord）、重复 ruleId 拒绝、谓词异常中断提交 |
-| worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn 按幂等键去重、stop 中断后列表排空（含 list/stats 映射） |
-| task-redis | `RedisEngineTest` | 4 | submit/join（Streams+Lua）、重试延迟提升（ZSET+HASH→stream）、投影快照只取目标 task、指纹单调写入规则 |
-| codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record 往返、坏字节解码失败 |
-| worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker 幂等 spawn 与构建形状、按 handle 精确 stop、list/stats 状态映射（fake JobApi） |
-| spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
-| demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
+| core | `LedgerPolicyTest` | 7 | Submit allocates sequence, sealed rejection, SKIP judgment, success settle, retry state and delayed copy, failure writes DLQ, empty-fork seal |
+| core | `RetryPolicyTest` | 5 | Exponential backoff and capping, attempt bounds, none/fixed, parameter validation |
+| core | `EngineConfigTest` | 5 | Defaults, concurrency alias, EAGER combination validation, queue required |
+| core | `HandlerRegistryTest` | 4 | Duplicate typeId rejection, unknown type, fingerprint stability (registration-order independent) and sensitivity (schema/codec/set) |
+| core | `LifecycleChainTest` | 3 | Hook order (engine first / afterExecute reverse unwinding), terminal-state hook failure isolation, beforeExecute failure propagation |
+| task-local | `LocalEngineTest` | 6 | Ordered results, retry success, fatal into failures, idempotent resubmission does not re-execute, call single result, cancel while paused does not execute |
+| task-local | `LocalBehaviorTest` | 11 | Empty fork, submit after seal rejected, unknown type rejection, maxTasks rejection, NONE mode, priority claim order, FAIL_FAST fast return while the slow task is in flight, WAIT_ALL collects both failures, expired deadline does not execute, retention expiry EXPIRED, dual-engine fingerprint conflict startup failure |
+| task-local | `WorkerPullBehaviorTest` | 4 | EAGER pre-pull, LAZY PERMANENT pull-on-demand with idle reuse, LAZY ONESHOT one task per slot then exit, explicit requestWorker bootstrap |
+| task-local | `RoutedEngineTest` | 6 | Routing rule hit, fallback, explain does not submit, decision landed in the ledger (target-backend TaskRecord), duplicate ruleId rejection, predicate exception aborts submit |
+| worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn deduplication by idempotency key, list drains after stop-interruption (including list/stats mapping) |
+| task-redis | `RedisEngineTest` | 4 | submit/join (Streams+Lua), retry delayed promotion (ZSET+HASH→stream), projection snapshot takes only the target task, fingerprint monotonic write rule |
+| codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record round trip, bad-byte decode failure |
+| worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker idempotent spawn and build shape, exact stop by handle, list/stats state mapping (fake JobApi) |
+| spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | Context assembly yields an EngineManager bean, the orders engine is built and call works |
+| demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
 
-总计 70 个测试方法，参数化展开后 75 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+Total 70 test methods, 75 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
-## 已知未覆盖（待补，按计划顺序）
+## Known uncovered areas (to be added, in planned order)
 
-- **Conformance/TCK**（v1 收尾阶段）：抽象契约套件 + 故障注入用例，现各后端测试为手写等价场景，TCK 落地后统一收编；
-- **K8s 真集群**：spawn/list/stop 只用 fake 验证了构建与映射，未连真 API server；
-- **混沌窗口**：Redis 主从切换、网络分区、worker kill -9 后的 reclaim 时序（`08` 验收清单 §6）；
-- **性能基线**：吞吐与 join 延迟（`13` §9 的压测门槛，含 guard 策略验证）；
-- 下一版 feature 对应的新测试随 feature 本身排期（路由、outbox、DLQ 的 consume/replay、PER_TASK 信号等）。
+- **Conformance/TCK** (v1 close-out phase): the abstract contract suite + fault-injection cases; each backend's tests are currently handwritten equivalent scenarios, to be consolidated once the TCK lands;
+- **Real K8s cluster**: spawn/list/stop verified only for build and mapping with a fake, never connected to a real API server;
+- **Chaos windows**: Redis primary-replica failover, network partition, reclaim timing after a worker is kill -9'd (`08` acceptance checklist §6);
+- **Performance baseline**: throughput and join latency (the load-test threshold of `13` §9, including guard-strategy verification);
+- New tests for next-version features will be scheduled with the features themselves (routing, outbox, DLQ consume/replay, PER_TASK signaling, etc.).

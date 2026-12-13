@@ -1,32 +1,30 @@
-# 02 - 本地实现（task-engine-local）
+# 02 - Local implementation (task-engine-local)
 
-目标：在单 JVM 内实现与分布式**相同的 fork/join 语义**，作为默认后端、单元测试后端
-和分布式行为的测试床。它追求低开销，但不在语义上“偷懒”。
+Goal: implement the same **fork/join semantics** as the distributed version inside a single JVM, serving as the default backend, the unit-test backend, and a testbed for distributed behavior. It pursues low overhead, but does not "cut corners" semantically.
 
-## 1. 组成
+## 1. Composition
 
-`task-engine-local` 只提供一个 backend 实现：`LocalTaskBackendOps`。
+`task-engine-local` provides only one backend implementation: `LocalTaskBackendOps`.
 
 ```
-LocalTaskBackendOps                 ← 唯一 backend SPI 实现
+LocalTaskBackendOps                 ← sole backend SPI implementation
   ├── ready / in-flight / delayed / DLQ
   ├── fork state + version + results
   ├── signal listeners
   └── fault injection
 
-StandardEngineBackend.of(ops)   ← core 提供
+StandardEngineBackend.of(ops)   ← provided by core
   ├── StandardTaskBroker
   ├── StandardForkLedger
   ├── StandardDelayScheduler
   └── StandardSignalBus
 ```
 
-本地 engine 的 worker 级后端用 core 内置的 `LocalWorkerBackendOps`（开虚拟线程，见 `01` §4.7）——本地档不需要单独的 worker 模块。
+The worker-level backend of the local engine uses core's built-in `LocalWorkerBackendOps` (spawning virtual threads, see `01` §4.7) — the local tier needs no separate worker module.
 
-不存在 `LocalTaskBroker` / `LocalForkLedger`。四个语义接口由 core 的标准适配器实现，
-local 只负责内存版的 `claim/ack/snapshot/apply/schedule/watch`。
+There is no `LocalTaskBroker` / `LocalForkLedger`. The four semantic interfaces are implemented by core's standard adapters; local is responsible only for the in-memory version of `claim/ack/snapshot/apply/schedule/watch`.
 
-## 2. LocalTaskBackendOps 数据结构
+## 2. LocalTaskBackendOps data structures
 
 ```java
 final class LocalTaskBackendOps implements TaskBackendOps {
@@ -39,14 +37,14 @@ final class LocalTaskBackendOps implements TaskBackendOps {
 }
 ```
 
-`InFlight`：
+`InFlight`:
 
 ```java
 record InFlight(TaskId taskId, Envelope envelope, int deliveryCount,
                 long leaseDeadlineNanos, String consumer) {}
 ```
 
-`ForkRecord`：
+`ForkRecord`:
 
 ```java
 final class ForkRecord {
@@ -65,19 +63,16 @@ final class ForkRecord {
 }
 ```
 
-## 3. TaskBackendOps 实现
+## 3. TaskBackendOps implementation
 
 ### 3.1 claim / renew / ack / nack
 
-- `priority` 分级：ready 按 LOW/NORMAL/HIGH 分道存放，`claim` 依次取高优先分道非空者，再执行下条的临界区要求。`claim`：`ready.pollFirst(timeout)` 与“登记 in-flight + 租约截止时间”必须在同一临界区
-  完成，避免 reaper 与 claim 之间出现不可见状态。
-- `renew`：刷新租约。
-- `ack`：移除 in-flight。
-- `nack(RETRY, delay)`：移除 in-flight，放入延迟队列；`DEAD_LETTER`：移除并写死信。
-- **reaper**（每 `visibilityTimeout / 4`）：租约过期的 in-flight 重新入队，
-  `deliveryCount + 1`；超过最大投递数则死信。
-- 本地正常路径不会重复投递；重复只会在显式故障注入、`stop(ABORT)` 或测试模拟崩溃时出现，
-  用以验证与分布式一致的 at-least-once 行为。
+- `priority` tiering: ready is stored in separate lanes by LOW/NORMAL/HIGH; `claim` takes from the highest-priority non-empty lane in turn, then applies the critical-section requirement of the next item. For `claim`: `ready.pollFirst(timeout)` and "register in-flight + lease deadline" must be completed in the same critical section, avoiding an invisible state between the reaper and claim.
+- `renew`: refreshes the lease.
+- `ack`: removes the in-flight entry.
+- `nack(RETRY, delay)`: removes the in-flight entry and puts it into the delay queue; `DEAD_LETTER`: removes it and writes a dead letter.
+- **reaper** (every `visibilityTimeout / 4`): expired-lease in-flight entries are re-queued, with `deliveryCount + 1`; exceeding the maximum delivery count results in a dead letter.
+- The local normal path does not redeliver; redelivery occurs only on explicit fault injection, `stop(ABORT)`, or a simulated crash in tests, used to verify at-least-once behavior consistent with the distributed version.
 
 ### 3.2 snapshot / apply / results
 
@@ -86,7 +81,7 @@ ForkSnapshot snapshot(ForkId fork, SnapshotProjection p) {
     ForkRecord r = forks.get(fork);
     r.lock.lock();
     try {
-        // 按投影过滤 tasks 拷贝：null=全部，空=不读，非空=只拷贝命中的记录
+        // Copy tasks filtered by projection: null=all, empty=read none, non-empty=copy only matching records
         return new ForkSnapshot(r.version, r.state, counts, filteredTasksCopy(r, p), ...);
     } finally {
         r.lock.unlock();
@@ -98,7 +93,7 @@ ApplyResult apply(TransitionPlan plan) throws ConflictException {
     r.lock.lock();
     try {
         if (plan.guard() == VersionGuard.REQUIRED && r.version != plan.expectedVersion())
-            throw new ConflictException();   // SKIP：锁已串行，免 version 比较，仍递增
+            throw new ConflictException();   // SKIP: lock already serializes, no version comparison needed, still increments
         for (Mutation m : plan.mutations()) applyMutation(r, m);
         r.version++;
         return new ApplyResult(r.version, plan.sequence());
@@ -109,34 +104,29 @@ ApplyResult apply(TransitionPlan plan) throws ConflictException {
 }
 ```
 
-- `apply` 是唯一的写入口；`StandardForkLedger` 负责计算 plan，local 只做原子应用。
-- `CreateFork` 在锁内创建空 `ForkRecord`；未知 fork 的 `snapshot` 返回 `version=0`。
-- `Enqueue` 在锁内写入本地 ready 队列；`pending++` 与入队不可分。
-- `SetTask` 更新任务状态/attempt/visibleAt；`AppendResult` 追加结果；
-  `UpdateFork` 更新计数和状态；`WriteDeadLetter` 写死信；`LinkChild`/`CancelSubtree`
-  更新 fork 关系。
-- settle 通知在锁外执行，避免 listener 反向获取锁导致死锁。
-- `results` 返回指定 sequence 之后的结果；retention 到期后返回 `EXPIRED`。
+- `apply` is the sole write entry point; `StandardForkLedger` is responsible for computing the plan, and local only performs atomic application.
+- `CreateFork` creates an empty `ForkRecord` inside the lock; `snapshot` of an unknown fork returns `version=0`.
+- `Enqueue` writes to the local ready queue inside the lock; `pending++` and enqueueing are inseparable.
+- `SetTask` updates task state/attempt/visibleAt; `AppendResult` appends a result; `UpdateFork` updates counts and state; `WriteDeadLetter` writes a dead letter; `LinkChild`/`CancelSubtree` update fork relationships.
+- Settle notification runs outside the lock, avoiding deadlock from a listener acquiring the lock in reverse.
+- `results` returns results after the specified sequence; after retention expires it returns `EXPIRED`.
 
 ### 3.3 schedule / watch / publish
 
-- `schedule`：放入 `DelayQueue`，到期后重新进入 ready；关闭时取消并计数。
-- `watch`：同步回调；异常隔离，单个 listener 失败不影响其他 listener。
-- `publish`：触发本地 listener；仅用于唤醒/取消广播，状态以 ledger 为准。
+- `schedule`: puts into `DelayQueue`; after expiry it re-enters ready; on close it cancels and counts.
+- `watch`: synchronous callback; exceptions are isolated, a single listener failure does not affect other listeners.
+- `publish`: triggers local listeners; used only for wake-up/cancellation broadcast, state is governed by the ledger.
 
-## 4. 线程模型
+## 4. Thread model
 
-- **worker**：由 WorkerSupervisor 按 `spawnMode`/`maxSlots` 管理虚拟线程槽，
-  每个槽同步地 claim → execute → ack。槽的种类随创建请求而定：
-  `PERMANENT` 常驻到 `stop()`；`ONESHOT` 处理一条投递（或空闲超时）后退出槽位。
-  本地需求信号由 `submit` 直接触发（无需轮询）。没有双层线程结构。
-- **reaper**：单个守护线程。
-- **scheduler**：单个守护线程。
-- **TTL cleaner**：单个守护线程。
-- 任务执行线程就是 worker 线程，取消时直接 `interrupt`。
-- handler 阻塞在虚拟线程上是廉价的；并发上限由 `maxSlots` 控制（`-1` 为 unlimited）。
+- **worker**: virtual thread slots managed by WorkerSupervisor according to `spawnMode`/`maxSlots`; each slot synchronously does claim → execute → ack. The kind of slot depends on the creation request: `PERMANENT` stays resident until `stop()`; `ONESHOT` exits the slot after handling one delivery (or an idle timeout). The local demand signal is triggered directly by `submit` (no polling). There is no two-level thread structure.
+- **reaper**: a single daemon thread.
+- **scheduler**: a single daemon thread.
+- **TTL cleaner**: a single daemon thread.
+- The task execution thread is the worker thread, interrupted directly on cancellation via `interrupt`.
+- Blocking a handler on a virtual thread is cheap; the concurrency ceiling is controlled by `maxSlots` (`-1` means unlimited).
 
-## 5. 执行流程
+## 5. Execution flow
 
 ### 5.1 submit
 
@@ -144,8 +134,8 @@ ApplyResult apply(TransitionPlan plan) throws ConflictException {
 fork.submit(type, input)
   -> StandardForkLedger.onSubmit
        snapshot -> LedgerPolicy.planSubmit
-       plan = [CreateFork(首次), UpdateFork(pending+1, submitted+1), Enqueue(envelope)]
-       ops.apply(plan)          // 本地锁内一次完成
+       plan = [CreateFork(first time), UpdateFork(pending+1, submitted+1), Enqueue(envelope)]
+       ops.apply(plan)          // completed in one go inside the local lock
   -> lifecycle.onSubmitted(ref)
 ```
 
@@ -157,10 +147,10 @@ claim -> StandardForkLedger.onStart
   SKIP_*   -> ack(delivery)
 ```
 
-### 5.3 重试
+### 5.3 Retry
 
 ```
-handler 抛可重试异常
+handler throws a retryable exception
   -> StandardForkLedger.onRetry
        plan = [SetTask(READY, attempt+1, visibleAt), ...]
        ops.apply(plan)
@@ -168,7 +158,7 @@ handler 抛可重试异常
   -> ack(original delivery)
 ```
 
-### 5.4 取消
+### 5.4 Cancellation
 
 ```
 fork.cancel()
@@ -176,54 +166,52 @@ fork.cancel()
        plan = [UpdateFork(CANCELLED), CancelSubtree]
        ops.apply(plan)
   -> StandardSignalBus.publish(cancel)
-  -> worker 检查 token / 中断 in-flight 线程
-  -> 未开始的消息 claim 时由 onStart 返回 SKIP_CANCELLED -> ack
+  -> worker checks token / interrupts the in-flight thread
+  -> messages not yet started are claimed, onStart returns SKIP_CANCELLED -> ack
 ```
 
-## 6. 语义与限制
+## 6. Semantics and limitations
 
-**与分布式一致**
+**Consistent with the distributed version**
 
-- fork/task 状态机、join 幂等、结果排序、attempt fencing、重试/死信、取消语义、
-  pause/drain/stop 行为、启动 fingerprint 校验。
+- fork/task state machine, join idempotency, result ordering, attempt fencing, retry/dead-letter, cancellation semantics, pause/drain/stop behavior, startup fingerprint verification.
 
-**本地特有**
+**Local-specific**
 
-- 无跨进程持久化：JVM 退出后所有队列、fork、结果丢失。
-- 无网络分区、无 Redis 故障；这些由分布式适配器覆盖。
-- 可以直接传递对象引用，无需序列化。
-- 队列可阻塞生产者（有界时）。
+- No cross-process persistence: after the JVM exits, all queues, forks, and results are lost.
+- No network partitions, no Redis failures; these are covered by the distributed adapters.
+- Object references can be passed directly, without serialization.
+- The queue can block producers (when bounded).
 
-**限制**
+**Limitations**
 
-- 单 JVM 的并发上限受堆和线程数限制；不适合跨节点扩容。
-- 结果保存在内存，必须设置 retention / maxTasks / maxResultBytes，防止泄漏。
-- 故障注入只在测试配置中启用（`LocalFaults.dropAck()`、`crashAfterExecute()` 等），
-  生产默认关闭。
+- The concurrency ceiling of a single JVM is limited by heap and thread count; unsuitable for scaling across nodes.
+- Results are kept in memory; retention / maxTasks / maxResultBytes must be set to prevent leaks.
+- Fault injection is enabled only in test configuration (`LocalFaults.dropAck()`, `crashAfterExecute()`, etc.); production default is off.
 
-## 7. 配置
+## 7. Configuration
 
 ```java
 public record LocalBackendConfig(
-        int queueCapacity,            // <= 0 表示无界
+        int queueCapacity,            // <= 0 means unbounded
         EnqueuePolicy enqueuePolicy,  // BLOCK | FAIL | DROP
         Duration reaperInterval,
         boolean faultInjectionEnabled
 ) {}
 ```
 
-## 8. 为什么值得单独实现
+## 8. Why worth implementing separately
 
-- 让 `core` 的开发不依赖 Redis；
-- 让业务方在单进程内获得完整的 fork/join/重试/取消/结构化子任务能力；
-- 让分布式适配器的每个语义点都有可重复、毫秒级的对照测试；
-- 作为“参考 TaskBackendOps 实现”，任何新后端（Kafka、SQS、JDBC）都可以先对齐本地语义。
+- Lets `core` development not depend on Redis;
+- Lets users obtain complete fork/join/retry/cancellation/structured subtask capability within a single process;
+- Gives every semantic point of the distributed adapters a repeatable, millisecond-level comparison test;
+- Serves as the "reference TaskBackendOps implementation"; any new backend (Kafka, SQS, JDBC) can first align with local semantics.
 
-## 9. 待实现时验证的点
+## 9. Points to verify during implementation
 
-- 有界队列 + 阻塞生产者不会与 join 互锁（join 不占 worker 槽）。
-- `pause` 时 in-flight 继续完成，不再 claim。
-- `drain` 能看到延迟重试与 open fork，不会假空闲。
-- `stop(ABORT)` 后 in-flight 消息可被重新投递（模拟下一次启动）。
-- fork TTL 清理不会删除仍可 join 的已完成结果（retention 语义）。
-- `apply` 的版本冲突路径：并发 submit/complete 时只有一个成功，另一个重算 plan。
+- A bounded queue + blocking producer will not deadlock with join (join does not occupy a worker slot).
+- During `pause`, in-flight work continues to completion and no new claiming occurs.
+- `drain` can see delayed retries and open forks and will not falsely appear idle.
+- After `stop(ABORT)`, in-flight messages can be redelivered (simulating the next startup).
+- Fork TTL cleanup does not delete completed results that can still be joined (retention semantics).
+- Version-conflict path of `apply`: on concurrent submit/complete only one succeeds, the other recomputes the plan.
