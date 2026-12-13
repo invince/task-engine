@@ -17,4 +17,9 @@ public record Stage<I, O>(TaskEngine engine, TaskType<I, O> type, List<NextEdge>
         Objects.requireNonNull(type, "type");
         next = next == null ? List.of() : List.copyOf(next);
     }
+
+    /** Varargs form: single-edge stages (the common case) need no list construction. */
+    public Stage(TaskEngine engine, TaskType<I, O> type, NextEdge... next) {
+        this(engine, type, next == null ? List.of() : List.of(next));
+    }
 }

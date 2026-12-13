@@ -66,7 +66,6 @@ public final class ChainDemoApp {
         var engine2 = LocalTaskEngines.local(config("chain-s1-e2"), HandlerRegistry.of(stage2));
         var edge = NextEdge.main(engine2, stage2, r -> r);
         var stage1 = ChainTypes.stage(stage1Plain, edge);
-        var edges = List.of(edge);
         var engine1 = LocalTaskEngines.local(config("chain-s1-e1"), HandlerRegistry.of(stage1));
 
         try (EngineManager manager = EngineManager.builder()
@@ -75,7 +74,7 @@ public final class ChainDemoApp {
                 .build()) {
             manager.startAll();
             var chain = ChainEngine.builder()
-                    .stage(new Stage<>(engine1, stage1, edges))
+                    .stage(new Stage<>(engine1, stage1, edge))
                     .stage(new Stage<>(engine2, stage2, List.of()))
                     .build();
             var started = chain.startChain(stage1Plain, 5);
@@ -96,7 +95,6 @@ public final class ChainDemoApp {
         var edge = NextEdge.main(engine2, stage2,
                 r -> List.of((Integer) r - 1, r, (Integer) r + 1));
         var stage1 = ChainTypes.stage(stage1Plain, edge);
-        var edges = List.of(edge);
         var engine1 = LocalTaskEngines.local(config("chain-s2-e1"), HandlerRegistry.of(stage1));
 
         try (EngineManager manager = EngineManager.builder()
@@ -105,7 +103,7 @@ public final class ChainDemoApp {
                 .build()) {
             manager.startAll();
             var chain = ChainEngine.builder()
-                    .stage(new Stage<>(engine1, stage1, edges))
+                    .stage(new Stage<>(engine1, stage1, edge))
                     .stage(new Stage<>(engine2, stage2, List.of()))
                     .build();
             var started = chain.startChain(stage1Plain, 5);
@@ -134,7 +132,6 @@ public final class ChainDemoApp {
         var mainEdge = NextEdge.main(engine2, stage2, r -> List.of(r, (Integer) r * 2));
         var notifyEdge = NextEdge.notify(engine3, notify, r -> List.of("n:" + r));
         var stage1 = ChainTypes.stage(stage1Plain, mainEdge, notifyEdge);
-        var edges = List.of(mainEdge, notifyEdge);
         var engine1 = LocalTaskEngines.local(config("chain-s3-e1"), HandlerRegistry.of(stage1));
 
         try (EngineManager manager = EngineManager.builder()
@@ -144,9 +141,9 @@ public final class ChainDemoApp {
                 .build()) {
             manager.startAll();
             var chain = ChainEngine.builder()
-                    .stage(new Stage<>(engine1, stage1, edges))
-                    .stage(new Stage<>(engine2, stage2, List.of()))
-                    .stage(new Stage<>(engine3, notify, List.of()))
+                    .stage(new Stage<>(engine1, stage1, mainEdge, notifyEdge))
+                    .stage(new Stage<>(engine2, stage2))
+                    .stage(new Stage<>(engine3, notify))
                     .build();
             var started = chain.startChain(stage1Plain, 5);
             var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
