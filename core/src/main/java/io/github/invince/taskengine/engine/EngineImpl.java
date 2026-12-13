@@ -80,11 +80,13 @@ public final class EngineImpl implements TaskEngine {
     }
 
     /** Snapshot of pending outbox entries (chain join/cancel bookkeeping). */
+    @Override
     public List<OutboxEntry> pollOutboxEntries(int limit) {
         return backend.taskOps().pollOutbox(limit);
     }
 
     /** Discard pending outbox entries by id without delivering them. */
+    @Override
     public void discardOutboxEntries(java.util.Collection<String> entryIds) {
         backend.taskOps().markOutboxSent(entryIds);
     }
@@ -137,7 +139,17 @@ public final class EngineImpl implements TaskEngine {
     HandlerRegistry registry() { return registry; }
 
     /** Whether this engine has the given task type registered. */
+    @Override
     public boolean hasType(String typeId) { return registry.typeIds().contains(typeId); }
+
+    @Override
+    public java.util.Optional<TaskType<?, ?>> findType(String typeId) {
+        try {
+            return java.util.Optional.of(registry().get(typeId));
+        } catch (RuntimeException unknown) {
+            return java.util.Optional.empty();
+        }
+    }
     Codec codec() { return codec; }
     TaskBroker broker() { return backend.broker(); }
     ForkLedger ledger() { return backend.ledger(); }
@@ -286,20 +298,15 @@ public final class EngineImpl implements TaskEngine {
         // Delivery target: the engine bound for this type at assembly time,
         // or this engine when no binding exists for the type.
         TaskEngine target = outboxTargets.getOrDefault(entry.typeId(), this);
-        if (!(target instanceof EngineImpl targetImpl)) {
-            log.error("outbox target is not a standard engine, dropping entryId={}", entry.entryId());
-            backend.taskOps().markOutboxSent(List.of(entry.entryId()));
-            return;
-        }
-        TaskType<Object, Object> type;
-        try {
-            type = (TaskType<Object, Object>) targetImpl.registry().get(entry.typeId());
-        } catch (RuntimeException unknown) {
+        var foundType = target.findType(entry.typeId());
+        if (foundType.isEmpty()) {
             // Poison entry (type not registered on target engine): drop to avoid a spin loop.
             log.error("outbox entry type not registered, dropping entryId={} type={}", entry.entryId(), entry.typeId());
             backend.taskOps().markOutboxSent(List.of(entry.entryId()));
             return;
         }
+        @SuppressWarnings("unchecked")
+        TaskType<Object, Object> type = (TaskType<Object, Object>) foundType.get();
         var fork = target.fork(ForkOptions.defaults("outbox:" + entry.typeId()));
         var tags = new HashMap<>(Map.of(
                 "outbox.entryId", entry.entryId(),

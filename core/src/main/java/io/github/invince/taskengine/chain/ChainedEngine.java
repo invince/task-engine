@@ -1,7 +1,13 @@
 package io.github.invince.taskengine.chain;
 
 import io.github.invince.taskengine.TaskEngine;
+import io.github.invince.taskengine.api.DrainResult;
+import io.github.invince.taskengine.api.EngineStatus;
 import io.github.invince.taskengine.api.Fork;
+import io.github.invince.taskengine.api.ForkStatus;
+import io.github.invince.taskengine.api.JoinOptions;
+import io.github.invince.taskengine.api.JoinResult;
+import io.github.invince.taskengine.api.TaskHandle;
 import io.github.invince.taskengine.api.ForkOptions;
 import io.github.invince.taskengine.api.TaskOptions;
 import io.github.invince.taskengine.api.TaskRef;
@@ -10,7 +16,13 @@ import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.engine.EngineImpl;
 import io.github.invince.taskengine.model.ForkId;
+import io.github.invince.taskengine.model.BrokerStatus;
+import io.github.invince.taskengine.spi.EncodedResult;
+import io.github.invince.taskengine.model.ForkSnapshot;
 import io.github.invince.taskengine.model.ForkState;
+import io.github.invince.taskengine.model.JoinState;
+import io.github.invince.taskengine.model.OutboxEntry;
+import io.github.invince.taskengine.model.WorkerKind;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,6 +31,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -36,7 +49,7 @@ import java.util.function.Function;
  * then cancels recorded stage forks in order. The execution registry is
  * in-JVM: join/cancel work for chains driven from this process.
  */
-public final class ChainedEngine implements AutoCloseable {
+public final class ChainedEngine implements TaskEngine {
 
     /** One settled stage fork inside a join result. */
     public record StageOutcome(String queue, ForkId forkId, ForkState state,
@@ -81,6 +94,338 @@ public final class ChainedEngine implements AutoCloseable {
             throw new IllegalArgumentException("no chain stage registered for type: " + type.id());
         }
         return engine;
+    }
+
+    // ---- TaskEngine facade (a chained engine can itself serve as a stage engine) ----
+
+    private final Map<ForkId, CompositeFork<?>> compositeForks = new ConcurrentHashMap<>();
+
+    @Override
+    public String name() {
+        return "chained:" + entryStage.engine().name();
+    }
+
+    @Override
+    public io.github.invince.taskengine.api.EngineConfig config() {
+        return entryStage.engine().config();
+    }
+
+    @Override
+    public <R> Fork<R> fork(ForkOptions options) {
+        var fork = new CompositeFork<R>(options);
+        compositeForks.put(fork.id(), fork);
+        return fork;
+    }
+
+    @Override
+    public void start() {
+        startAll();
+    }
+
+    private java.util.List<TaskEngine> distinctEngines() {
+        return stageEngines.values().stream().distinct().toList();
+    }
+
+    @Override
+    public void pause() {
+        distinctEngines().forEach(TaskEngine::pause);
+    }
+
+    @Override
+    public void resume() {
+        distinctEngines().forEach(TaskEngine::resume);
+    }
+
+    @Override
+    public boolean isPaused() {
+        return entryStage.engine().isPaused();
+    }
+
+    @Override
+    public void retire() {
+        distinctEngines().forEach(TaskEngine::retire);
+    }
+
+    @Override
+    public DrainResult drain(Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        long queued = 0, inFlight = 0, delayed = 0, open = 0;
+        for (TaskEngine engine : distinctEngines()) {
+            long remaining = Math.max(0, deadline - System.nanoTime());
+            var r = engine.drain(Duration.ofNanos(remaining));
+            queued += r.queued(); inFlight += r.inFlight(); delayed += r.delayed(); open += r.openForks();
+        }
+        return new DrainResult(queued, inFlight, delayed, open);
+    }
+
+    @Override
+    public boolean awaitQuiescence(Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        for (TaskEngine engine : distinctEngines()) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0 || !engine.awaitQuiescence(Duration.ofNanos(remaining))) return false;
+        }
+        return true;
+    }
+
+    @Override
+    public void requestWorker(WorkerKind kind) {
+        throw new UnsupportedOperationException("requestWorker is per-engine; invoke it on the stage engine");
+    }
+
+    @Override
+    public void stop() {
+        distinctEngines().forEach(TaskEngine::stop);
+    }
+
+    @Override
+    public EngineStatus status() {
+        long ready = 0, inFlight = 0, delayed = 0, dead = 0, active = 0;
+        boolean paused = false, retiring = false;
+        for (TaskEngine engine : distinctEngines()) {
+            var s = engine.status();
+            ready += s.broker().ready(); inFlight += s.broker().inFlight();
+            delayed += s.broker().delayed(); dead += s.broker().deadLetters();
+            active += s.activeWorkers(); paused |= s.paused(); retiring |= s.retiring();
+        }
+        var entry = entryStage.engine();
+        return new EngineStatus(name(), entry.config().queue(),
+                new BrokerStatus(entry.config().queue(), ready, inFlight, delayed, dead),
+                active, paused, retiring);
+    }
+
+    @Override
+    public boolean hasType(String typeId) {
+        return stageEngines.containsKey(typeId);
+    }
+
+    @Override
+    public Optional<TaskType<?, ?>> findType(String typeId) {
+        var engine = stageEngines.get(typeId);
+        return engine == null ? Optional.empty() : engine.findType(typeId);
+    }
+
+    @Override
+    public void bindOutboxTarget(String typeId, TaskEngine target) {
+        distinctEngines().forEach(e -> e.bindOutboxTarget(typeId, target));
+    }
+
+    @Override
+    public ForkSnapshot snapshotFork(ForkId forkId) {
+        var fork = compositeForks.get(forkId);
+        if (fork == null) {
+            throw new IllegalArgumentException("unknown composite fork: " + forkId);
+        }
+        return fork.snapshot();
+    }
+
+    @Override
+    public List<EncodedResult> forkResults(ForkId forkId) {
+        var fork = compositeForks.get(forkId);
+        if (fork == null) {
+            throw new IllegalArgumentException("unknown composite fork: " + forkId);
+        }
+        return fork.results();
+    }
+
+    @Override
+    public boolean cancelFork(ForkId forkId, String reason) {
+        var fork = compositeForks.get(forkId);
+        if (fork == null) return false;
+        boolean any = false;
+        for (Fork<?> underlying : fork.underlyingForks()) {
+            try { any |= fork.ownerEngineOf(underlying).cancelFork(underlying.id(), reason); }
+            catch (RuntimeException ignored) {}
+        }
+        return any;
+    }
+
+    @Override
+    public List<OutboxEntry> pollOutboxEntries(int limit) {
+        var all = new ArrayList<OutboxEntry>();
+        for (TaskEngine engine : distinctEngines()) {
+            all.addAll(engine.pollOutboxEntries(limit));
+            if (all.size() >= limit) break;
+        }
+        return all.size() > limit ? List.copyOf(all.subList(0, limit)) : List.copyOf(all);
+    }
+
+    @Override
+    public void discardOutboxEntries(java.util.Collection<String> entryIds) {
+        distinctEngines().forEach(e -> e.discardOutboxEntries(entryIds));
+    }
+
+    /** Cross-stage fork: submits are routed per type to their stage forks; join aggregates all. */
+    final class CompositeFork<R> implements Fork<R> {
+        private final ForkId id = ForkId.random();
+        private final Map<String, Fork<?>> forksByType = new LinkedHashMap<>();
+        private final List<Fork<?>> creationOrder = new ArrayList<>();
+        private final Map<Fork<?>, TaskEngine> forkEngines = new java.util.IdentityHashMap<>();
+
+        CompositeFork(ForkOptions ignored) {}
+
+        List<Fork<?>> underlyingForks() {
+            synchronized (forksByType) {
+                return List.copyOf(creationOrder);
+            }
+        }
+
+        ForkSnapshot snapshot() {
+            long submitted = 0, pending = 0, succeeded = 0, failed = 0, cancelled = 0, links = 0;
+            long version = 0;
+            ForkState state = ForkState.OPEN;
+            boolean allDone = true, allSealedOrDone = true, anyCancelled = false, anyOpen = false;
+            var tasks = new java.util.HashMap<io.github.invince.taskengine.model.TaskId, io.github.invince.taskengine.model.TaskRecord>();
+            var children = new java.util.HashSet<ForkId>();
+            java.time.Instant settledAt = null;
+            for (Fork<?> underlying : underlyingForks()) {
+                var snap = ((TaskEngine) ownerEngineOf(underlying)).snapshotFork(underlying.id());
+                submitted += snap.submitted(); pending += snap.pending();
+                succeeded += snap.succeeded(); failed += snap.failed(); cancelled += snap.cancelled();
+                links += snap.links(); version = Math.max(version, snap.version());
+                tasks.putAll(snap.tasks()); children.addAll(snap.children());
+                if (snap.settledAt() != null && (settledAt == null || snap.settledAt().isAfter(settledAt))) {
+                    settledAt = snap.settledAt();
+                }
+                switch (snap.state()) {
+                    case DONE -> {}
+                    case CANCELLED -> { anyCancelled = true; allDone = false; }
+                    case EXPIRED -> { allDone = false; }
+                    case SEALED -> { allDone = false; anyOpen = false; }
+                    case OPEN -> { allDone = false; allSealedOrDone = false; anyOpen = true; }
+                }
+            }
+            // Nested continuations still in flight (pending entries in this
+            // chained engine's stage backends) keep the composite non-terminal
+            // even when every directly-submitted fork has settled.
+            int nestedPending = 0;
+            for (TaskEngine engine : distinctEngines()) {
+                nestedPending += engine.pollOutboxEntries(64).size();
+            }
+            pending += nestedPending;
+            if (nestedPending > 0) allDone = false;
+            if (underlyingForks().isEmpty()) {
+                state = ForkState.OPEN;
+            } else if (allDone) {
+                state = ForkState.DONE;
+            } else if (anyCancelled) {
+                state = ForkState.CANCELLED;
+            } else if (allSealedOrDone && !anyOpen) {
+                state = ForkState.SEALED;
+            } else {
+                state = ForkState.OPEN;
+            }
+            return new ForkSnapshot(id, version, state, submitted, pending, succeeded, failed,
+                    cancelled, links, submitted, 100_000, io.github.invince.taskengine.model.ResultMode.AGGREGATE,
+                    java.time.Instant.now(), allDone || anyCancelled ? settledAt : null, null, tasks, children);
+        }
+
+        private TaskEngine ownerEngineOf(Fork<?> underlying) {
+            var engine = forkEngines.get(underlying);
+            if (engine == null) throw new IllegalStateException("unknown underlying fork: " + underlying.id());
+            return engine;
+        }
+
+        List<EncodedResult> results() {
+            var all = new ArrayList<EncodedResult>();
+            for (Fork<?> underlying : underlyingForks()) {
+                all.addAll(((TaskEngine) ownerEngineOf(underlying)).forkResults(underlying.id()));
+            }
+            return all;
+        }
+
+        @Override public ForkId id() { return id; }
+
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public <I, O extends R> TaskRef submit(TaskType<I, O> type, I input) {
+            return submit(type, input, TaskOptions.defaults());
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public <I, O extends R> TaskRef submit(TaskType<I, O> type, I input, TaskOptions options) {
+            var engine = engineFor(type);
+            Fork underlying;
+            synchronized (forksByType) {
+                underlying = forksByType.computeIfAbsent(type.id(), k -> {
+                    var created = engine.fork(ForkOptions.defaults("chained:" + k));
+                    creationOrder.add(created);
+                    forkEngines.put(created, engine);
+                    return created;
+                });
+            }
+            var ref = underlying.submit(type, input, options);
+            // Composite receipts carry the composite fork id (sequence is per underlying fork).
+            return new TaskRef(ref.taskId(), id, ref.sequence(), ref.typeId(), ref.route());
+        }
+
+        @Override
+        public <I, O extends R> TaskHandle<O> submitTracked(TaskType<I, O> type, I input) {
+            throw new UnsupportedOperationException("PER_TASK subscribe side is deferred to a later version");
+        }
+
+        @Override
+        public void link(Fork<?> child) {
+            throw new UnsupportedOperationException("structured link is an extension item");
+        }
+
+        @Override
+        public void seal() {
+            underlyingForks().forEach(Fork::seal);
+        }
+
+        @Override
+        public JoinResult<R> join(Duration timeout) {
+            return join(timeout, JoinOptions.defaults());
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public JoinResult<R> join(Duration timeout, JoinOptions options) {
+            long startedAt = System.nanoTime();
+            long deadline = startedAt + timeout.toNanos();
+            var results = new ArrayList<io.github.invince.taskengine.api.TaskResult<R>>();
+            var failures = new ArrayList<io.github.invince.taskengine.api.TaskFailure>();
+            var cancelled = new ArrayList<io.github.invince.taskengine.model.TaskId>();
+            long pending = 0;
+            boolean timedOut = false, expired = false;
+            for (Fork<?> underlying : underlyingForks()) {
+                long remaining = deadline - System.nanoTime();
+                var joined = underlying.join(Duration.ofNanos(Math.max(0, remaining)), options);
+                results.addAll((List) joined.results());
+                failures.addAll(joined.failures());
+                cancelled.addAll(joined.cancelled());
+                pending += joined.pending();
+                timedOut |= joined.state() == JoinState.TIMED_OUT;
+                expired |= joined.state() == JoinState.EXPIRED;
+            }
+            JoinState state;
+            if (timedOut) state = JoinState.TIMED_OUT;
+            else if (expired) state = JoinState.EXPIRED;
+            else if (!failures.isEmpty()) state = JoinState.COMPLETED_WITH_FAILURES;
+            else if (results.isEmpty() && !cancelled.isEmpty()) state = JoinState.CANCELLED;
+            else state = JoinState.COMPLETED;
+            return new JoinResult<>(id, state, results, failures, cancelled, pending,
+                    Duration.ofNanos(System.nanoTime() - startedAt));
+        }
+
+        @Override
+        public ForkStatus status() {
+            var snap = snapshot();
+            return new ForkStatus(id, snap.state(), snap.submitted(), snap.pending(),
+                    snap.succeeded(), snap.failed(), snap.cancelled(), snap.links());
+        }
+
+        @Override
+        public void cancel() {
+            underlyingForks().forEach(Fork::cancel);
+        }
+
+        @Override
+        public void close() {
+            seal();
+        }
     }
 
     private void recordFork(String chainId, TaskEngine engine, ForkId forkId) {
@@ -160,10 +505,8 @@ public final class ChainedEngine implements AutoCloseable {
 
     private boolean hasPendingChainEntries(String chainId) {
         for (TaskEngine engine : stageEngines.values()) {
-            if (engine instanceof EngineImpl impl) {
-                for (var entry : impl.pollOutboxEntries(64)) {
-                    if (chainId.equals(entry.chainId())) return true;
-                }
+            for (var entry : engine.pollOutboxEntries(64)) {
+                if (chainId.equals(entry.chainId())) return true;
             }
         }
         return false;
@@ -189,15 +532,17 @@ public final class ChainedEngine implements AutoCloseable {
             var forks = forksOf(chainId);
             if (index < forks.size()) {
                 var stage = forks.get(index);
-                if (stage.engine() instanceof EngineImpl impl) {
-                    var snap = impl.snapshotFork(stage.forkId());
+                try {
+                    var snap = stage.engine().snapshotFork(stage.forkId());
                     if (isTerminal(snap.state())) {
-                        var values = impl.forkResults(stage.forkId()).stream().map(r -> r.value()).toList();
-                        outcomes.add(new StageOutcome(impl.config().queue(), stage.forkId(),
+                        var values = stage.engine().forkResults(stage.forkId()).stream().map(r -> r.value()).toList();
+                        outcomes.add(new StageOutcome(stage.engine().config().queue(), stage.forkId(),
                                 snap.state(), values, snap.failed()));
                         index++;
                         continue;
                     }
+                } catch (RuntimeException notReady) {
+                    // fork not visible yet / facade without snapshot support: keep waiting
                 }
             } else if (!forks.isEmpty() && !hasPendingChainEntries(chainId)) {
                 return new ChainJoinResult(chainId, false, List.copyOf(outcomes));
@@ -233,22 +578,20 @@ public final class ChainedEngine implements AutoCloseable {
         var engines = new LinkedHashSet<TaskEngine>();
         forks.forEach(f -> engines.add(f.engine()));
         for (TaskEngine engine : engines) {
-            if (engine instanceof EngineImpl impl) {
-                for (int round = 0; round < 1000; round++) {
-                    var batch = impl.pollOutboxEntries(64);
-                    var ids = batch.stream()
-                            .filter(e -> chainId.equals(e.chainId()))
-                            .map(e -> e.entryId())
-                            .toList();
-                    if (ids.isEmpty()) break;
-                    impl.discardOutboxEntries(ids);
-                }
+            for (int round = 0; round < 1000; round++) {
+                var batch = engine.pollOutboxEntries(64);
+                var ids = batch.stream()
+                        .filter(e -> chainId.equals(e.chainId()))
+                        .map(e -> e.entryId())
+                        .toList();
+                if (ids.isEmpty()) break;
+                engine.discardOutboxEntries(ids);
             }
         }
         for (StageFork fork : forks) {
-            if (fork.engine() instanceof EngineImpl impl) {
-                impl.cancelFork(fork.forkId(), "chain cancelled: " + chainId);
-            }
+            try {
+                fork.engine().cancelFork(fork.forkId(), "chain cancelled: " + chainId);
+            } catch (RuntimeException ignored) {}
         }
         return true;
     }

@@ -7,13 +7,52 @@ import io.github.invince.taskengine.api.ForkOptions;
 import io.github.invince.taskengine.api.TaskDispatcher;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.model.ForkId;
+import io.github.invince.taskengine.model.ForkSnapshot;
+import io.github.invince.taskengine.model.OutboxEntry;
 import io.github.invince.taskengine.model.WorkerKind;
+import io.github.invince.taskengine.spi.EncodedResult;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
 
 /** Engine facade: fork/submit/seal/join plus engine lifecycle. */
 public interface TaskEngine extends TaskDispatcher, AutoCloseable {
     <R> Fork<R> fork(ForkOptions options);
+
+    /** Whether this engine serves the given type (facades delegate to their stages). */
+    default boolean hasType(String typeId) {
+        return false;
+    }
+
+    /** The registered type object for a type id, when this engine serves it. */
+    default Optional<TaskType<?, ?>> findType(String typeId) {
+        return Optional.empty();
+    }
+
+    /** Full snapshot of a fork hosted by this engine (chain join bookkeeping). */
+    default ForkSnapshot snapshotFork(ForkId forkId) {
+        throw new UnsupportedOperationException("snapshotFork is not supported by this TaskEngine implementation");
+    }
+
+    /** Decoded results recorded for a fork hosted by this engine, in sequence order. */
+    default List<EncodedResult> forkResults(ForkId forkId) {
+        throw new UnsupportedOperationException("forkResults is not supported by this TaskEngine implementation");
+    }
+
+    /** Cancel a fork hosted by this engine by id; false when already terminal/unknown. */
+    default boolean cancelFork(ForkId forkId, String reason) {
+        throw new UnsupportedOperationException("cancelFork is not supported by this TaskEngine implementation");
+    }
+
+    /** Pending outbox entries hosted by this engine (chain cancel/join bookkeeping). */
+    default List<OutboxEntry> pollOutboxEntries(int limit) {
+        return List.of();
+    }
+
+    /** Discard pending outbox entries hosted by this engine without delivering them. */
+    default void discardOutboxEntries(java.util.Collection<String> entryIds) {
+    }
 
     /** Extension item (cross-process fork recovery); not implemented in this release. */
     default Fork<?> attach(ForkId forkId) {

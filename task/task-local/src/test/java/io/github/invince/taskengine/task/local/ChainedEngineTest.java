@@ -469,4 +469,57 @@ class ChainedEngineTest {
         assertEquals(List.of("noted:n:processed:B2"), secondJoin.stages().get(1).results());
         assertTrue(!first.chainId().equals(second.chainId()));
     }
+
+    @Test
+    void nestedChainedEngineAsStageOnlyE2ContinuesToE4() throws Exception {
+        List<String> e4Received = new CopyOnWriteArrayList<>();
+        List<String> e3Received = new CopyOnWriteArrayList<>();
+
+        var e4Type = TaskType.of("nest.e4", Integer.class, Integer.class,
+                (in, ctx) -> { e4Received.add("e4:" + in); return in + 1000; });
+        var e2Type = TaskType.of("nest.e2", Integer.class, Integer.class,
+                (in, ctx) -> in * 10);
+        // child sub-chain: e2 -> e4 (built integrated, serves as one stage engine)
+        var child = ChainedEngine.builder()
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("nest-e2"), e2Type)
+                .stage(config("nest-e4"), e4Type, r -> r)
+                .build();
+        child.startAll();
+
+        var e3Type = TaskType.of("nest.e3", Integer.class, Integer.class,
+                (in, ctx) -> { e3Received.add("e3:" + in); return in + 100; });
+        var e1Plain = TaskType.of("nest.e1", Integer.class, Integer.class,
+                (in, ctx) -> in * 2);
+        var e1Decorated = ChainTypes.continuesTo(e1Plain, e2Type, r -> r);
+        e1Decorated = ChainTypes.continuesTo(e1Decorated, e3Type, r -> r);
+
+        var e1Engine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(e1Decorated));
+        var e3Engine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(e3Type));
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, e1Engine)
+                .engine(NOTIFY_Q, e3Engine)
+                .build();
+        manager.startAll();
+
+        try {
+            var parent = ChainedEngine.builder()
+                    .stage(e1Plain, e1Engine)
+                    .stage(e2Type, child)
+                    .stage(e3Type, e3Engine)
+                    .then(e1Plain, e2Type)
+                    .then(e1Plain, e3Type)
+                    .build();
+
+            var started = parent.start(5);
+            var joined = started.join(Duration.ofSeconds(10));
+            assertEquals(false, joined.timedOut());
+            // e4 runs only via the e2 branch; e3 is a leaf side branch
+            awaitTrue("e4 received via e2 sub-chain", () -> e4Received.equals(List.of("e4:100")));
+            assertEquals(List.of("e3:10"), e3Received);
+            assertEquals(3, joined.stages().size());
+        } finally {
+            child.close();
+        }
+    }
 }
