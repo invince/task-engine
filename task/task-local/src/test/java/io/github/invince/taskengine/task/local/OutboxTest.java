@@ -151,4 +151,21 @@ class OutboxTest {
         Thread.sleep(300);
         assertEquals(List.of("attempt-2"), notifications, "only the terminal attempt's entry may land");
     }
+
+    @Test
+    void dedicatedOutboxHookIsDelivered() throws Exception {
+        var hook = new TaskLifecycle() {
+            @Override public void onOutboxSuccess(TaskContext ctx, Object result) {
+                ctx.outbox().enqueue(NOTIFY_Q, notify, "dedicated-hook:" + result);
+            }
+        };
+        var order = TaskType.of("ob.order", String.class, String.class, (in, ctx) -> "ok").withLifecycle(hook);
+        var e = newTopology(order);
+        var fork = e.fork(ForkOptions.defaults("ob-5"));
+        fork.submit(order, "E1");
+        fork.seal();
+        fork.join(Duration.ofSeconds(10)).requireAllSucceeded();
+        awaitTrue("dedicated hook notification delivered", () -> notifications.size() == 1);
+        assertEquals(List.of("dedicated-hook:ok"), notifications);
+    }
 }

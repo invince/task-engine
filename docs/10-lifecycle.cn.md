@@ -201,6 +201,7 @@ public void onSuccess(TaskContext ctx, Object result) {
 ```
 
 - runtime 把 outbox 记录并入 `onSucceed` 的 `TransitionPlan`（本地锁 / Redis Lua / DB 事务）；
+- 专用收集钩子在 `TaskLifecycle` 上：`onOutboxSuccess` / `onOutboxFailure` 紧跟 `onSuccess` / `onFailure` 之后、终态 apply 之前运行——那是 enqueue 的可发现入口；handler 执行中也可直接调 `ctx.outbox()`。
 - 提交成功后由 relay 投递，至少一次；消费者用 `taskId` 幂等；
 - 同队列/同 slot 可以直接在终态脚本里 `XADD`，不额外引入外部 MQ。
 - 定向投递：`enqueue(targetQueue, type, payload)` 把目标引擎名随条目落账；源引擎 relay 经 `EngineManager`（按队列名注册）解析并投到目标引擎——通知类型独立成引擎/队列就走这条路。不带 targetQueue 时 relay 投到本引擎。

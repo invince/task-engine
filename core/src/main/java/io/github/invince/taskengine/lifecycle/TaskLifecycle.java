@@ -16,9 +16,26 @@ public interface TaskLifecycle {
 
     default void onSuccess(TaskContext ctx, Object result) {}
 
+    /**
+     * Terminal outbox collection point (success path): runs after
+     * {@link #onSuccess}, before the terminal plan is applied. Enqueue
+     * must-deliver notifications here via {@code ctx.outbox()}; entries are
+     * merged atomically into the succeed plan. Sending directly in a hook
+     * (best-effort publish) has NO atomicity — use the outbox for anything
+     * that must not be lost or duplicated across a crash.
+     */
+    default void onOutboxSuccess(TaskContext ctx, Object result) {}
+
     default void onRetry(TaskContext ctx, Throwable error, int nextAttempt) {}
 
     default void onFailure(TaskContext ctx, Throwable error) {}
+
+    /**
+     * Terminal outbox collection point (failure path): runs after
+     * {@link #onFailure}, before the dead-letter plan is applied. See
+     * {@link #onOutboxSuccess} for the atomicity contract.
+     */
+    default void onOutboxFailure(TaskContext ctx, Throwable error) {}
 
     default void onCancelled(TaskContext ctx) {}
 

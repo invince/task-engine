@@ -43,7 +43,7 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | task-local | `LocalBehaviorTest` | 11 | Empty fork, submit after seal rejected, unknown type rejection, maxTasks rejection, NONE mode, priority claim order, FAIL_FAST fast return while the slow task is in flight, WAIT_ALL collects both failures, expired deadline does not execute, retention expiry EXPIRED, dual-engine fingerprint conflict startup failure |
 | task-local | `WorkerPullBehaviorTest` | 4 | EAGER pre-pull, LAZY PERMANENT pull-on-demand with idle reuse, LAZY ONESHOT one task per slot then exit, explicit requestWorker bootstrap |
 | task-local | `RoutedEngineTest` | 6 | Routing rule hit, fallback, explain does not submit, decision landed in the ledger (target-backend TaskRecord), duplicate ruleId rejection, predicate exception aborts submit |
-| task-local | `OutboxTest` | 4 | Handler enqueue delivered as notification task, onSuccess/onFailure hook enqueue, retry-attempt entries discarded (exactly-once at terminal) |
+| task-local | `OutboxTest` | 5 | Handler enqueue delivered as notification task, onSuccess/onFailure hook enqueue, retry-attempt entries discarded (exactly-once at terminal) |
 | worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn deduplication by idempotency key, list drains after stop-interruption (including list/stats mapping) |
 | task-redis | `RedisEngineTest` | 4 | submit/join (Streams+Lua), retry delayed promotion (ZSET+HASH→stream), projection snapshot takes only the target task, fingerprint monotonic write rule |
 | task-redis | `OutboxRedisTest` | 1 | Outbox entry persisted via Lua RPUSH in the succeed plan, relay delivers notification task, pending drains after mark-sent |
@@ -53,7 +53,7 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
 | demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
 
-Total 81 test methods, 86 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 82 test methods, 87 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 

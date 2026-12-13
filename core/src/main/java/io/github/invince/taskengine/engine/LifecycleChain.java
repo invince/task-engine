@@ -44,6 +44,9 @@ final class LifecycleChain {
         for (TaskLifecycle h : combined(typeHooks)) {
             try { h.onSuccess(ctx, result); } catch (Throwable t) { log.warn("onSuccess hook failed", t); }
         }
+        for (TaskLifecycle h : combined(typeHooks)) {
+            try { h.onOutboxSuccess(ctx, result); } catch (Throwable t) { log.warn("onOutboxSuccess hook failed", t); }
+        }
     }
 
     void onRetry(TaskContext ctx, Throwable error, int nextAttempt, List<TaskLifecycle> typeHooks) {
@@ -55,6 +58,9 @@ final class LifecycleChain {
     void onFailure(TaskContext ctx, Throwable error, List<TaskLifecycle> typeHooks) {
         for (TaskLifecycle h : combined(typeHooks)) {
             try { h.onFailure(ctx, error); } catch (Throwable t) { log.warn("onFailure hook failed", t); }
+        }
+        for (TaskLifecycle h : combined(typeHooks)) {
+            try { h.onOutboxFailure(ctx, error); } catch (Throwable t) { log.warn("onOutboxFailure hook failed", t); }
         }
     }
 
