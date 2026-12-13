@@ -57,8 +57,19 @@ final class ForkImpl<R> implements Fork<R> {
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     public <I, O extends R> TaskRef submit(TaskType<I, O> type, I input, TaskOptions opts) {
+        return submitInternal(type, input, opts, null);
+    }
+
+    /** Routed submit used by RoutedEngine: the decision is stamped into the envelope and the TaskRef. */
+    public <I, O extends R> TaskRef submitWithRoute(TaskType<I, O> type, I input, TaskOptions opts,
+                                                    io.github.invince.taskengine.model.RouteDecision route) {
+        return submitInternal(type, input, opts, route);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <I, O extends R> TaskRef submitInternal(TaskType<I, O> type, I input, TaskOptions opts,
+                                                    io.github.invince.taskengine.model.RouteDecision route) {
         engine.registry().get(type.id());
         if (!engine.isDirectPayload()) {
             byte[] encoded = engine.codec().encode(input, type.inputType());
@@ -67,10 +78,10 @@ final class ForkImpl<R> implements Fork<R> {
             }
         }
         ensureCreated();
-        var envelope = engine.buildEnvelope(TaskId.random(), this, type, input, opts);
+        var envelope = engine.buildEnvelope(TaskId.random(), this, type, input, opts, route);
         var outcome = engine.ledger().onSubmit(forkId, envelope);
         engine.onTaskSubmitted();
-        return new TaskRef(outcome.taskId(), forkId, outcome.sequence(), type.id());
+        return new TaskRef(outcome.taskId(), forkId, outcome.sequence(), type.id(), route);
     }
 
     @Override

@@ -298,7 +298,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
                 r.tasks.put(prev.taskId(), new TaskRecord(prev.taskId(), prev.state(), prev.attempt(),
                         e.envelope().sequence(), e.envelope().typeId(), e.envelope().idempotencyKey(),
                         prev.error(), prev.visibleAt(), prev.owner(), prev.startedAt(), prev.finishedAt(),
-                        prev.cancelRequested()));
+                        prev.cancelRequested(), e.envelope().route()));
             }
             synchronized (readyLock) { ready.get(priorityOf(e.envelope())).offer(e.envelope()); }
         } else if (mutation instanceof TransitionPlan.Mutation.SetTask s) {
@@ -309,7 +309,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
                     prev != null ? prev.idempotencyKey() : null,
                     s.error(), s.visibleAt(), s.owner(),
                     s.startedAt() != null ? s.startedAt() : (prev != null ? prev.startedAt() : null),
-                    s.finishedAt(), s.cancelRequested());
+                    s.finishedAt(), s.cancelRequested(), prev != null ? prev.route() : null);
             // sequence/type/idemKey are set at submit time via a dedicated path below
             r.tasks.put(s.task(), updated);
         } else if (mutation instanceof TransitionPlan.Mutation.AppendResult a) {
@@ -369,13 +369,13 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
             if (rec.state() == TaskState.QUEUED || rec.state() == TaskState.READY) {
                 r.tasks.put(rec.taskId(), new TaskRecord(rec.taskId(), TaskState.CANCELLED, rec.attempt(),
                         rec.sequence(), rec.typeId(), rec.idempotencyKey(), rec.error(), null, rec.owner(),
-                        rec.startedAt(), Instant.now(), true));
+                        rec.startedAt(), Instant.now(), true, rec.route()));
                 r.pending = Math.max(0, r.pending - 1);
                 r.cancelled++;
             } else if (rec.state() == TaskState.RUNNING) {
                 r.tasks.put(rec.taskId(), new TaskRecord(rec.taskId(), TaskState.RUNNING, rec.attempt(),
                         rec.sequence(), rec.typeId(), rec.idempotencyKey(), rec.error(), rec.visibleAt(),
-                        rec.owner(), rec.startedAt(), null, true));
+                        rec.owner(), rec.startedAt(), null, true, rec.route()));
             }
         }
     }

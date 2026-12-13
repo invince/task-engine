@@ -232,8 +232,21 @@ public final class EngineImpl implements TaskEngine {
 
     boolean isDirectPayload() { return "local-direct".equals(codec.contentType()); }
 
+    /** Routed entry used by RoutedEngine (routing package): submits with a persisted route decision. */
+    @SuppressWarnings("unchecked")
+    public <I, O> io.github.invince.taskengine.api.TaskRef submitRouted(
+            Fork<O> fork, TaskType<I, O> type, I input,
+            io.github.invince.taskengine.api.TaskOptions opts,
+            io.github.invince.taskengine.model.RouteDecision route) {
+        if (!(fork instanceof ForkImpl)) {
+            throw new IllegalArgumentException("submitRouted requires an engine-owned fork");
+        }
+        return ((ForkImpl<O>) fork).submitWithRoute(type, input, opts, route);
+    }
+
     Envelope buildEnvelope(io.github.invince.taskengine.model.TaskId taskId, Fork<?> fork, TaskType<?, ?> type,
-                           Object payload, io.github.invince.taskengine.api.TaskOptions options) {
+                           Object payload, io.github.invince.taskengine.api.TaskOptions options,
+                           io.github.invince.taskengine.model.RouteDecision route) {
         RetryPolicy policy = options.retryPolicy() != null ? options.retryPolicy()
                 : type.retryPolicy() != null ? type.retryPolicy() : config.defaultRetry();
         if (policy.maxAttempts() > 10_000) {
@@ -244,6 +257,6 @@ public final class EngineImpl implements TaskEngine {
             deadline = java.time.Instant.now().plus(type.defaultTimeout());
         }
         return new Envelope(taskId, fork.id(), type.id(), 0, 1, payload, policy,
-                options.idempotencyKey(), options.priority(), deadline, options.tags(), java.time.Instant.now(), null);
+                options.idempotencyKey(), options.priority(), deadline, options.tags(), java.time.Instant.now(), null, route);
     }
 }

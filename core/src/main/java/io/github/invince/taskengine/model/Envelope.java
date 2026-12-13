@@ -23,7 +23,8 @@ public record Envelope(
         Instant deadline,
         Map<String, String> tags,
         Instant submittedAt,
-        String traceparent) {
+        String traceparent,
+        io.github.invince.taskengine.model.RouteDecision route) {
 
     public Envelope {
         Objects.requireNonNull(taskId, "taskId");
@@ -34,11 +35,11 @@ public record Envelope(
 
     public Envelope withSequence(long newSequence) {
         return new Envelope(taskId, forkId, typeId, newSequence, attempt, payload,
-                retryPolicy, idempotencyKey, priority, deadline, tags, submittedAt, traceparent);
+                retryPolicy, idempotencyKey, priority, deadline, tags, submittedAt, traceparent, route);
     }
 
     public Envelope withAttempt(int newAttempt) {
         return new Envelope(taskId, forkId, typeId, sequence, newAttempt, payload,
-                retryPolicy, idempotencyKey, priority, deadline, tags, submittedAt, traceparent);
+                retryPolicy, idempotencyKey, priority, deadline, tags, submittedAt, traceparent, route);
     }
 }

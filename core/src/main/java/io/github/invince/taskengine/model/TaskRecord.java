@@ -7,4 +7,5 @@ public record TaskRecord(
         TaskId taskId, TaskState state, int attempt, long sequence,
         String typeId, String idempotencyKey,
         TaskError error, Instant visibleAt,
-        String owner, Instant startedAt, Instant finishedAt, boolean cancelRequested) {}
+        String owner, Instant startedAt, Instant finishedAt, boolean cancelRequested,
+        io.github.invince.taskengine.model.RouteDecision route) {}

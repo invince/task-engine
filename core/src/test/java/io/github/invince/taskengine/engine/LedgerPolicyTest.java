@@ -35,7 +35,7 @@ class LedgerPolicyTest {
         return new Envelope(task, fork, "demo.echo", 0, 1, "in",
                 RetryPolicy.exponential(3, Duration.ofMillis(10)),
                 null, io.github.invince.taskengine.api.Priority.NORMAL, null,
-                Map.of(), Instant.now(), null);
+                Map.of(), Instant.now(), null, null);
     }
 
     private ForkSnapshot snapshot(ForkState state, long pending, Map<TaskId, TaskRecord> tasks) {
@@ -46,7 +46,7 @@ class LedgerPolicyTest {
 
     private TaskRecord record(TaskState state, int attempt) {
         return new TaskRecord(task, state, attempt, 1, "demo.echo", null, null, null,
-                "worker-1", Instant.now(), null, false);
+                "worker-1", Instant.now(), null, false, null);
     }
 
     @Test

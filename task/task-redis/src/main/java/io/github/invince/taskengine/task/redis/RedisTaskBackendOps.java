@@ -323,9 +323,20 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         f.put("deadlineMs", env.deadline() == null ? "-1" : Long.toString(env.deadline().toEpochMilli()));
         f.put("submittedAtMs", Long.toString(env.submittedAt().toEpochMilli()));
         f.put("traceparent", env.traceparent() == null ? "" : env.traceparent());
+        f.put("routeRuleId", env.route() == null ? "" : env.route().ruleId());
+        f.put("routeTarget", env.route() == null ? "" : env.route().targetQueue());
+        f.put("routeAtMs", env.route() == null ? "-1" : Long.toString(env.route().evaluatedAt().toEpochMilli()));
         try { f.put("tagsJson", json.writeValueAsString(env.tags())); }
         catch (RuntimeException e) { throw new IllegalStateException("tags encoding failed", e); }
         return f;
+    }
+
+    private io.github.invince.taskengine.model.RouteDecision decodeRouteFromFields(Map<String, String> f) {
+        String ruleId = f.getOrDefault("routeRuleId", "");
+        if (ruleId.isEmpty()) return null;
+        long at = Long.parseLong(f.getOrDefault("routeAtMs", "-1"));
+        return new io.github.invince.taskengine.model.RouteDecision(ruleId,
+                f.getOrDefault("routeTarget", ""), at < 0 ? null : java.time.Instant.ofEpochMilli(at));
     }
 
     private Envelope fromFields(Map<String, String> f) {
@@ -355,7 +366,8 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                 payload, rp, idem.isEmpty() ? null : idem, prio,
                 deadlineMs < 0 ? null : Instant.ofEpochMilli(deadlineMs),
                 tags, Instant.ofEpochMilli(Long.parseLong(f.get("submittedAtMs"))),
-                trace.isEmpty() ? null : trace);
+                trace.isEmpty() ? null : trace,
+                decodeRouteFromFields(f));
     }
 
     private void deadLetterRaw(Jedis jedis, StreamEntry entry) {
@@ -615,7 +627,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                 if (rec.state() == TaskState.QUEUED || rec.state() == TaskState.READY) {
                     TaskRecord updated = new TaskRecord(rec.taskId(), TaskState.CANCELLED, rec.attempt(),
                             rec.sequence(), rec.typeId(), rec.idempotencyKey(), rec.error(), null, rec.owner(),
-                            rec.startedAt(), java.time.Instant.ofEpochMilli(nowMs), true);
+                            rec.startedAt(), java.time.Instant.ofEpochMilli(nowMs), true, rec.route());
                     int i = args.size() + 1;
                     args.add(rec.taskId().value());
                     args.add(encodeTaskRecord(updated));
@@ -625,7 +637,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                 } else if (rec.state() == TaskState.RUNNING) {
                     TaskRecord updated = new TaskRecord(rec.taskId(), TaskState.RUNNING, rec.attempt(),
                             rec.sequence(), rec.typeId(), rec.idempotencyKey(), rec.error(), rec.visibleAt(),
-                            rec.owner(), rec.startedAt(), null, true);
+                            rec.owner(), rec.startedAt(), null, true, rec.route());
                     int i = args.size() + 1;
                     args.add(rec.taskId().value());
                     args.add(encodeTaskRecord(updated));
@@ -689,7 +701,8 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         return new TaskRecord(st.task(), st.state(), st.attempt(), sequence, typeId, idem,
                 st.error(), st.visibleAt(), st.owner(),
                 st.startedAt() != null ? st.startedAt() : (prev != null ? prev.startedAt() : null),
-                st.finishedAt(), st.cancelRequested());
+                st.finishedAt(), st.cancelRequested(),
+                prev != null ? prev.route() : (enqueueEnv != null ? enqueueEnv.route() : null));
     }
 
     private String resultWrapperJson(TransitionPlan.Mutation.AppendResult a, TaskRecord prev) {
@@ -726,6 +739,9 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         m.put("startedAtMs", r.startedAt() == null ? -1 : r.startedAt().toEpochMilli());
         m.put("finishedAtMs", r.finishedAt() == null ? -1 : r.finishedAt().toEpochMilli());
         m.put("cancelRequested", r.cancelRequested() ? 1 : 0);
+        m.put("routeRuleId", r.route() == null ? "" : r.route().ruleId());
+        m.put("routeTarget", r.route() == null ? "" : r.route().targetQueue());
+        m.put("routeAtMs", r.route() == null ? -1 : r.route().evaluatedAt().toEpochMilli());
         return toJson(m);
     }
 
@@ -743,10 +759,19 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                     emptyToNull(String.valueOf(m.getOrDefault("owner", ""))),
                     epochOrNull(num(m.get("startedAtMs"))),
                     epochOrNull(num(m.get("finishedAtMs"))),
-                    num(m.getOrDefault("cancelRequested", 0)).intValue() == 1);
+                    num(m.getOrDefault("cancelRequested", 0)).intValue() == 1,
+                    decodeRoute(m));
         } catch (RuntimeException e) {
             throw new IllegalStateException("task record decode failed for " + taskIdStr, e);
         }
+    }
+
+    private io.github.invince.taskengine.model.RouteDecision decodeRoute(Map<String, Object> m) {
+        String ruleId = emptyToNull(String.valueOf(m.getOrDefault("routeRuleId", "")));
+        if (ruleId == null) return null;
+        return new io.github.invince.taskengine.model.RouteDecision(ruleId,
+                String.valueOf(m.getOrDefault("routeTarget", "")),
+                epochOrNull(num(m.getOrDefault("routeAtMs", -1))));
     }
 
     private TaskError decodeTaskError(Map<String, Object> m) {
