@@ -3,6 +3,7 @@ package io.github.invince.taskengine.routing;
 import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.Fork;
 import io.github.invince.taskengine.api.ForkOptions;
+import io.github.invince.taskengine.api.TaskDispatcher;
 import io.github.invince.taskengine.api.TaskOptions;
 import io.github.invince.taskengine.api.TaskRef;
 import io.github.invince.taskengine.api.TaskType;
@@ -27,7 +28,7 @@ import org.slf4j.LoggerFactory;
  * <p>v2.0 scope is dispatch/call only; merging results across engines
  * (RoutedFork) is a later-version item.
  */
-public final class RoutedEngine {
+public final class RoutedEngine implements TaskDispatcher {
     private static final Logger log = LoggerFactory.getLogger(RoutedEngine.class);
 
     /** ruleId stamped on decisions that fell through to the fallback engine. */
