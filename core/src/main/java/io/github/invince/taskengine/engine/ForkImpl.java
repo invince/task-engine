@@ -1,4 +1,8 @@
 package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.api.TaskCancelledException;
+import io.github.invince.taskengine.model.ResultMode;
+import io.github.invince.taskengine.model.RouteDecision;
 import io.github.invince.taskengine.spi.EncodedResult;
 import io.github.invince.taskengine.api.Fork;
 import io.github.invince.taskengine.model.ForkId;
@@ -63,13 +67,13 @@ final class ForkImpl<R> implements Fork<R> {
 
     /** Routed submit used by RoutedEngine: the decision is stamped into the envelope and the TaskRef. */
     public <I, O extends R> TaskRef submitWithRoute(TaskType<I, O> type, I input, TaskOptions opts,
-                                                    io.github.invince.taskengine.model.RouteDecision route) {
+                                                    RouteDecision route) {
         return submitInternal(type, input, opts, route);
     }
 
     @SuppressWarnings("unchecked")
     private <I, O extends R> TaskRef submitInternal(TaskType<I, O> type, I input, TaskOptions opts,
-                                                    io.github.invince.taskengine.model.RouteDecision route) {
+                                                    RouteDecision route) {
         engine.registry().get(type.id());
         if (!engine.isDirectPayload()) {
             byte[] encoded = engine.codec().encode(input, type.inputType());
@@ -136,7 +140,7 @@ final class ForkImpl<R> implements Fork<R> {
 
     private JoinResult<R> buildResult(ForkSnapshot snap, JoinState state, Duration elapsed) {
         Map<TaskId, TaskRecord> tasks = snap.tasks();
-        List<EncodedResult> stored = options.resultMode() == io.github.invince.taskengine.model.ResultMode.NONE
+        List<EncodedResult> stored = options.resultMode() == ResultMode.NONE
                 ? List.of() : engine.ledger().results(forkId, 0, Integer.MAX_VALUE);
         List<TaskResult<R>> results = new ArrayList<>();
         for (EncodedResult er : stored) {
@@ -173,7 +177,7 @@ final class ForkImpl<R> implements Fork<R> {
     }
 
     private static String TaskCancelledName() {
-        return io.github.invince.taskengine.api.TaskCancelledException.class.getName();
+        return TaskCancelledException.class.getName();
     }
 
     @Override

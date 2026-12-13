@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.demo;
 
+import io.github.invince.taskengine.api.FatalTaskException;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -129,7 +131,7 @@ class FeatureIntegrationTest {
     @EnumSource(Backend.class)
     void fatalFailureDeadLettered(Backend backend) {
         var bad = TaskType.of("it.bad", String.class, String.class, (in, ctx) -> {
-            throw new io.github.invince.taskengine.api.FatalTaskException("boom");
+            throw new FatalTaskException("boom");
         });
         try (TaskEngine engine = newEngine(backend, "fatal", HandlerRegistry.of(bad))) {
             engine.start();

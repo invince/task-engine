@@ -1,4 +1,6 @@
 package io.github.invince.taskengine.engine;
+
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import io.github.invince.taskengine.model.SpawnMode;
 
@@ -32,7 +34,7 @@ final class WorkerSupervisor {
     private final EngineImpl engine;
     private final WorkerBackendOps workerOps;
     private final Map<String, Slot> slots = new ConcurrentHashMap<>();
-    private final java.util.Set<String> stoppingConsumers = ConcurrentHashMap.newKeySet();
+    private final Set<String> stoppingConsumers = ConcurrentHashMap.newKeySet();
     private final AtomicInteger slotSeq = new AtomicInteger();
     private final CompletableFuture<Void> quiescence = new CompletableFuture<>();
     private volatile boolean retiring;
@@ -44,7 +46,7 @@ final class WorkerSupervisor {
     }
 
     void start() {
-        if (engine.config().spawnMode() == io.github.invince.taskengine.model.SpawnMode.EAGER) {
+        if (engine.config().spawnMode() == SpawnMode.EAGER) {
             synchronized (this) {
                 int target = engine.config().maxSlots() < 0 ? 0 : engine.config().maxSlots();
                 for (int i = 0; i < target; i++) spawnOneLocked(engine.config().defaultWorkerKind());
@@ -60,7 +62,7 @@ final class WorkerSupervisor {
         WorkerKind kind = engine.config().defaultWorkerKind();
         int cap = engine.config().maxSlots();
         long desired;
-        if (engine.config().spawnMode() == io.github.invince.taskengine.model.SpawnMode.EAGER) {
+        if (engine.config().spawnMode() == SpawnMode.EAGER) {
             desired = cap < 0 ? slots.size() : cap;
         } else if (ready == 0) {
             desired = kind == WorkerKind.PERMANENT ? slots.size() : 0;

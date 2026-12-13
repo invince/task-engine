@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.worker.k8s;
 
+import io.github.invince.taskengine.spi.WorkerQuery;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -86,7 +88,7 @@ class K8sWorkerBackendOpsTest {
         Job job = api.jobs.get(h.id());
         job.setStatus(new JobStatus());
         job.getStatus().setActive(1);
-        var infos = ops.list(new io.github.invince.taskengine.spi.WorkerQuery("orders", WorkerKind.ONESHOT));
+        var infos = ops.list(new WorkerQuery("orders", WorkerKind.ONESHOT));
         assertEquals(1, infos.size());
         assertEquals(WorkerState.RUNNING, infos.get(0).state());
         var stats = ops.stats("orders");

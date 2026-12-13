@@ -78,7 +78,7 @@ class LocalEngineTest {
     @Test
     void fatalFailureLandsInFailures() {
         var bad = TaskType.of("demo.bad", String.class, String.class, (in, ctx) -> {
-            throw new io.github.invince.taskengine.api.FatalTaskException("nope");
+            throw new FatalTaskException("nope");
         });
         engine = newEngine(HandlerRegistry.of(bad));
         engine.start();

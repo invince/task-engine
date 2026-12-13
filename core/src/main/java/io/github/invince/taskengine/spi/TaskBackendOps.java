@@ -1,5 +1,8 @@
 package io.github.invince.taskengine.spi;
 
+import io.github.invince.taskengine.model.OutboxEntry;
+import java.util.Collection;
+
 import io.github.invince.taskengine.model.BrokerStatus;
 import io.github.invince.taskengine.model.ClaimRequest;
 import io.github.invince.taskengine.model.Delivery;
@@ -63,12 +66,12 @@ public interface TaskBackendOps extends AutoCloseable {
      * Pending outbox entries (oldest first, up to {@code limit}); non-destructive:
      * entries stay pending until {@link #markOutboxSent}. Default: no outbox support.
      */
-    default List<io.github.invince.taskengine.model.OutboxEntry> pollOutbox(int limit) {
+    default List<OutboxEntry> pollOutbox(int limit) {
         return List.of();
     }
 
     /** Remove outbox entries after successful delivery to the notification task. Default: no-op. */
-    default void markOutboxSent(java.util.Collection<String> entryIds) {
+    default void markOutboxSent(Collection<String> entryIds) {
     }
 
     // --- ledger state (called via ForkLedger) ---

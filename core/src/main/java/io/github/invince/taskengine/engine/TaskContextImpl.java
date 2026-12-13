@@ -1,5 +1,12 @@
 package io.github.invince.taskengine.engine;
 
+import io.github.invince.taskengine.api.Outbox;
+import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.model.OutboxEntry;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
 import io.github.invince.taskengine.api.CancellationToken;
 import io.github.invince.taskengine.model.Delivery;
 import io.github.invince.taskengine.api.Fork;
@@ -19,8 +26,8 @@ final class TaskContextImpl implements TaskContext {
     private final CancellationToken token = new CancellationToken();
     private final Map<String, String> tags;
     private final EngineImpl engine;
-    private final java.util.List<io.github.invince.taskengine.model.OutboxEntry> outboxCollected =
-            new java.util.ArrayList<>();
+    private final List<OutboxEntry> outboxCollected =
+            new ArrayList<>();
 
     TaskContextImpl(EngineImpl engine, Delivery delivery) {
         this.engine = engine;
@@ -47,19 +54,19 @@ final class TaskContextImpl implements TaskContext {
     @Override public Map<String, String> tags() { return tags; }
 
     @Override
-    public io.github.invince.taskengine.api.Outbox outbox() {
-        return new io.github.invince.taskengine.api.Outbox() {
+    public Outbox outbox() {
+        return new Outbox() {
             @Override
-            public <I, O> void enqueue(io.github.invince.taskengine.api.TaskType<I, O> type, I input) {
-                outboxCollected.add(new io.github.invince.taskengine.model.OutboxEntry(
-                        java.util.UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now()));
+            public <I, O> void enqueue(TaskType<I, O> type, I input) {
+                outboxCollected.add(new OutboxEntry(
+                        UUID.randomUUID().toString(), taskId(), forkId(), type.id(), input, Instant.now()));
             }
         };
     }
 
     /** Drain collected entries for the terminal plan; discarded on retry/cancel paths. */
-    java.util.List<io.github.invince.taskengine.model.OutboxEntry> drainOutbox() {
-        var drained = java.util.List.copyOf(outboxCollected);
+    List<OutboxEntry> drainOutbox() {
+        var drained = List.copyOf(outboxCollected);
         outboxCollected.clear();
         return drained;
     }

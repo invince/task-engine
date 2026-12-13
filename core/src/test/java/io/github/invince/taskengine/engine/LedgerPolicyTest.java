@@ -1,4 +1,7 @@
 package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.model.OutboxEntry;
+import java.util.Set;
 import io.github.invince.taskengine.api.Priority;
 import io.github.invince.taskengine.model.ResultMode;
 import io.github.invince.taskengine.model.TaskError;
@@ -34,14 +37,14 @@ class LedgerPolicyTest {
     private Envelope envelope() {
         return new Envelope(task, fork, "demo.echo", 0, 1, "in",
                 RetryPolicy.exponential(3, Duration.ofMillis(10)),
-                null, io.github.invince.taskengine.api.Priority.NORMAL, null,
+                null, Priority.NORMAL, null,
                 Map.of(), Instant.now(), null, null);
     }
 
     private ForkSnapshot snapshot(ForkState state, long pending, Map<TaskId, TaskRecord> tasks) {
         return new ForkSnapshot(fork, 7, state, tasks.size(), pending, 0, 0, 0, 0,
-                tasks.size(), 1000, io.github.invince.taskengine.model.ResultMode.AGGREGATE,
-                Instant.now(), null, null, tasks, java.util.Set.of());
+                tasks.size(), 1000, ResultMode.AGGREGATE,
+                Instant.now(), null, null, tasks, Set.of());
     }
 
     private TaskRecord record(TaskState state, int attempt) {
@@ -52,7 +55,7 @@ class LedgerPolicyTest {
     @Test
     void succeedAndFailPlansCarryOutboxMutations() {
         var snap = snapshot(ForkState.SEALED, 1, Map.of(task, record(TaskState.RUNNING, 1)));
-        var entry = new io.github.invince.taskengine.model.OutboxEntry("e1", task, fork, "demo.notify",
+        var entry = new OutboxEntry("e1", task, fork, "demo.notify",
                 "payload", Instant.now());
         var succeed = policy.planSucceed(snap, new Delivery(envelope(), "d1", 1, "worker-1"), "out", List.of(entry));
         assertTrue(succeed.plan().mutations().stream().anyMatch(m -> m instanceof TransitionPlan.Mutation.AppendOutbox a
@@ -102,7 +105,7 @@ class LedgerPolicyTest {
     @Test
     void retryKeepsPendingAndSchedulesDelayedCopy() {
         var snap = snapshot(ForkState.SEALED, 1, Map.of(task, record(TaskState.RUNNING, 1)));
-        var err = io.github.invince.taskengine.model.TaskError.of(new RuntimeException("boom"), true);
+        var err = TaskError.of(new RuntimeException("boom"), true);
         var outcome = policy.planRetry(snap, new Delivery(envelope(), "d1", 1, "worker-1"),
                 err, Instant.now().plusSeconds(1));
         assertEquals(LedgerPolicy.TransitionKind.APPLIED, outcome.kind());
@@ -117,7 +120,7 @@ class LedgerPolicyTest {
     @Test
     void failWritesDeadLetter() {
         var snap = snapshot(ForkState.SEALED, 1, Map.of(task, record(TaskState.RUNNING, 1)));
-        var err = io.github.invince.taskengine.model.TaskError.of(new RuntimeException("bad"), false);
+        var err = TaskError.of(new RuntimeException("bad"), false);
         var outcome = policy.planFail(snap, new Delivery(envelope(), "d1", 1, "worker-1"), err);
         assertTrue(outcome.plan().mutations().stream()
                 .anyMatch(m -> m instanceof TransitionPlan.Mutation.WriteDeadLetter));

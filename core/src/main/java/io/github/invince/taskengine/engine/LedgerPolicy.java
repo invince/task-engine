@@ -1,4 +1,9 @@
 package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.api.ForkClosedException;
+import io.github.invince.taskengine.model.OutboxEntry;
+import io.github.invince.taskengine.model.TaskId;
+import java.util.ArrayList;
 import io.github.invince.taskengine.model.Delivery;
 import io.github.invince.taskengine.model.Envelope;
 import io.github.invince.taskengine.model.ForkSnapshot;
@@ -41,7 +46,7 @@ public final class LedgerPolicy {
     /** Submit outcome handled by caller for dedupe; this plans the fresh-submit case. */
     public TransitionPlan planSubmit(ForkSnapshot snap, Envelope env) {
         if (snap.state() != ForkState.OPEN) {
-            throw new io.github.invince.taskengine.api.ForkClosedException(
+            throw new ForkClosedException(
                     "fork " + snap.forkId() + " is " + snap.state());
         }
         if (snap.submitted() >= snap.maxTasks()) {
@@ -85,13 +90,13 @@ public final class LedgerPolicy {
     }
 
     public Outcome planSucceed(ForkSnapshot snap, Delivery delivery, Object result,
-                               List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+                               List<OutboxEntry> outbox) {
         TaskRecord rec = snap.task(delivery.envelope().taskId());
         String invalid = invalidReason(snap, rec, delivery);
         if (invalid != null) return outcomeForInvalid(snap, rec, invalid);
         Instant now = Instant.now();
         boolean settle = snap.state() == ForkState.SEALED && snap.pending() - 1 == 0;
-        var mutations = new java.util.ArrayList<Mutation>(List.of(
+        var mutations = new ArrayList<Mutation>(List.of(
                 new Mutation.SetTask(rec.taskId(), TaskState.SUCCEEDED, rec.attempt(), null, null, now,
                         rec.owner(), rec.startedAt(), false),
                 new Mutation.AppendResult(rec.sequence(), rec.taskId(), result),
@@ -117,13 +122,13 @@ public final class LedgerPolicy {
     }
 
     public Outcome planFail(ForkSnapshot snap, Delivery delivery, TaskError error,
-                            List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+                            List<OutboxEntry> outbox) {
         TaskRecord rec = snap.task(delivery.envelope().taskId());
         String invalid = invalidReason(snap, rec, delivery);
         if (invalid != null) return outcomeForInvalid(snap, rec, invalid);
         Instant now = Instant.now();
         boolean settle = snap.state() == ForkState.SEALED && snap.pending() - 1 == 0;
-        var mutations = new java.util.ArrayList<Mutation>(List.of(
+        var mutations = new ArrayList<Mutation>(List.of(
                 new Mutation.SetTask(rec.taskId(), TaskState.DEAD_LETTERED, rec.attempt(), error, null, now,
                         rec.owner(), rec.startedAt(), false),
                 new Mutation.WriteDeadLetter(delivery.envelope(), error),
@@ -133,7 +138,7 @@ public final class LedgerPolicy {
     }
 
     /** Returns a plan only for not-started tasks; running tasks get a cancel marker plan. */
-    public Outcome planCancelTask(ForkSnapshot snap, io.github.invince.taskengine.model.TaskId taskId, TaskError reason) {
+    public Outcome planCancelTask(ForkSnapshot snap, TaskId taskId, TaskError reason) {
         TaskRecord rec = snap.task(taskId);
         if (rec == null || isTerminal(rec.state())) return Outcome.stale();
         Instant now = Instant.now();

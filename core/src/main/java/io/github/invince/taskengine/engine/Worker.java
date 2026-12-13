@@ -1,4 +1,6 @@
 package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.model.OutboxEntry;
 import lombok.extern.slf4j.Slf4j;
 import io.github.invince.taskengine.model.RetryPolicy;
 
@@ -196,7 +198,7 @@ final class Worker {
     private Completion failDelivery(Delivery delivery, Throwable t, TaskContextImpl ctx,
                                     List<TaskLifecycle> typeHooks) {
         TaskError err = TaskError.of(t, false);
-        java.util.List<io.github.invince.taskengine.model.OutboxEntry> entries = List.of();
+        List<OutboxEntry> entries = List.of();
         if (ctx != null) {
             engine.lifecycleChain().onFailure(ctx, t, typeHooks);
             entries = ctx.drainOutbox();
@@ -219,7 +221,7 @@ final class Worker {
         return policy != null && delivery.effectiveAttempt() < policy.maxAttempts();
     }
 
-    private Duration backoff(io.github.invince.taskengine.model.RetryPolicy policy, int nextAttempt) {
+    private Duration backoff(RetryPolicy policy, int nextAttempt) {
         Duration base = policy.delayForAttempt(nextAttempt);
         if (base.isZero()) return Duration.ZERO;
         long jitter = ThreadLocalRandom.current().nextLong(0, Math.max(1, base.toMillis() / 5));

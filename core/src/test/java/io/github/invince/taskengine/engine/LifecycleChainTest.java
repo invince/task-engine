@@ -1,5 +1,9 @@
 package io.github.invince.taskengine.engine;
 
+import io.github.invince.taskengine.api.CancellationToken;
+import io.github.invince.taskengine.api.Fork;
+import io.github.invince.taskengine.api.ForkOptions;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,12 +32,12 @@ class LifecycleChainTest {
         @Override public Instant submittedAt() { return Instant.now(); }
         @Override public Instant startedAt() { return Instant.now(); }
         @Override public Optional<Instant> deadline() { return Optional.empty(); }
-        @Override public io.github.invince.taskengine.api.CancellationToken cancellation() {
-            return new io.github.invince.taskengine.api.CancellationToken();
+        @Override public CancellationToken cancellation() {
+            return new CancellationToken();
         }
         @Override public void heartbeat() {}
-        @Override public <R> io.github.invince.taskengine.api.Fork<R> forkDetached(
-                io.github.invince.taskengine.api.ForkOptions options) { throw new UnsupportedOperationException(); }
+        @Override public <R> Fork<R> forkDetached(
+                ForkOptions options) { throw new UnsupportedOperationException(); }
         @Override public Map<String, String> tags() { return Map.of(); }
     };
 

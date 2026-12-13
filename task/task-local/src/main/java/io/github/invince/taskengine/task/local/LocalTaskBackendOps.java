@@ -1,4 +1,7 @@
 package io.github.invince.taskengine.task.local;
+
+import io.github.invince.taskengine.model.OutboxEntry;
+import java.util.Collection;
 import io.github.invince.taskengine.model.ResultMode;
 import io.github.invince.taskengine.spi.VersionGuard;
 
@@ -94,7 +97,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     private final DelayQueue<DelayedItem> delayed = new DelayQueue<>();
     private final Map<ForkId, ForkRecord> forks = new ConcurrentHashMap<>();
     private final List<DeadEntry> deadLetters = new CopyOnWriteArrayList<>();
-    private final List<io.github.invince.taskengine.model.OutboxEntry> outbox = new CopyOnWriteArrayList<>();
+    private final List<OutboxEntry> outbox = new CopyOnWriteArrayList<>();
     private final Map<String, List<Consumer<String>>> watchers = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile String metaFingerprint;
@@ -234,7 +237,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
             return new ForkSnapshot(fork, r.version, r.state, r.submitted, r.pending, r.succeeded,
                     r.failed, r.cancelled, r.links, r.nextSequence,
                     r.spec != null ? r.spec.maxTasks() : Integer.MAX_VALUE,
-                    r.spec != null ? r.spec.resultMode() : io.github.invince.taskengine.model.ResultMode.AGGREGATE,
+                    r.spec != null ? r.spec.resultMode() : ResultMode.AGGREGATE,
                     r.createdAt, r.settledAt, r.parent, tasks, children);
         } finally { r.lock.unlock(); }
     }
@@ -264,7 +267,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
         boolean settledNow = false;
         r.lock.lock();
         try {
-            if (plan.guard() == io.github.invince.taskengine.spi.VersionGuard.REQUIRED
+            if (plan.guard() == VersionGuard.REQUIRED
                     && r.version != plan.expectedVersion()) {
                 throw new ConflictException("fork " + plan.fork() + " version " + r.version
                         + " != expected " + plan.expectedVersion());
@@ -443,21 +446,21 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     }
 
     /** Test/ops visibility into dead letters. */
-    public List<io.github.invince.taskengine.model.Envelope> deadLetterEnvelopes() {
+    public List<Envelope> deadLetterEnvelopes() {
         return deadLetters.stream().map(DeadEntry::envelope).toList();
     }
 
     @Override
-    public java.util.List<io.github.invince.taskengine.model.OutboxEntry> pollOutbox(int limit) {
-        if (limit <= 0) return java.util.List.of();
+    public List<OutboxEntry> pollOutbox(int limit) {
+        if (limit <= 0) return List.of();
         synchronized (outbox) {
             return outbox.stream().limit(limit).toList();
         }
     }
 
     @Override
-    public void markOutboxSent(java.util.Collection<String> entryIds) {
-        var ids = new java.util.HashSet<>(entryIds);
+    public void markOutboxSent(Collection<String> entryIds) {
+        var ids = new HashSet<>(entryIds);
         synchronized (outbox) {
             outbox.removeIf(e -> ids.contains(e.entryId()));
         }

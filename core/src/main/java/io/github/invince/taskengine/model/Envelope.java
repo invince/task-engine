@@ -1,4 +1,6 @@
 package io.github.invince.taskengine.model;
+
+import io.github.invince.taskengine.model.RouteDecision;
 import io.github.invince.taskengine.api.Priority;
 
 import java.time.Instant;
@@ -24,7 +26,7 @@ public record Envelope(
         Map<String, String> tags,
         Instant submittedAt,
         String traceparent,
-        io.github.invince.taskengine.model.RouteDecision route) {
+        RouteDecision route) {
 
     public Envelope {
         Objects.requireNonNull(taskId, "taskId");

@@ -1,4 +1,11 @@
 package io.github.invince.taskengine.engine;
+
+import io.github.invince.taskengine.api.DrainResult;
+import io.github.invince.taskengine.api.TaskOptions;
+import io.github.invince.taskengine.model.OutboxEntry;
+import io.github.invince.taskengine.model.RouteDecision;
+import io.github.invince.taskengine.model.TaskId;
+import java.time.Instant;
 import lombok.extern.slf4j.Slf4j;
 import io.github.invince.taskengine.model.BrokerStatus;
 import io.github.invince.taskengine.spi.Codec;
@@ -210,10 +217,10 @@ public final class EngineImpl implements TaskEngine {
     }
 
     @SuppressWarnings("unchecked")
-    private void deliverOutboxEntry(io.github.invince.taskengine.model.OutboxEntry entry) {
-        io.github.invince.taskengine.api.TaskType<Object, Object> type;
+    private void deliverOutboxEntry(OutboxEntry entry) {
+        TaskType<Object, Object> type;
         try {
-            type = (io.github.invince.taskengine.api.TaskType<Object, Object>) registry.get(entry.typeId());
+            type = (TaskType<Object, Object>) registry.get(entry.typeId());
         } catch (RuntimeException unknown) {
             // Poison entry (type not registered on this engine): drop to avoid a spin loop.
             log.error("outbox entry type not registered, dropping entryId={} type={}", entry.entryId(), entry.typeId());
@@ -221,7 +228,7 @@ public final class EngineImpl implements TaskEngine {
             return;
         }
         var fork = fork(ForkOptions.defaults("outbox:" + entry.typeId()));
-        var options = io.github.invince.taskengine.api.TaskOptions.builder()
+        var options = TaskOptions.builder()
                 .idempotencyKey(entry.entryId())
                 .tags(Map.of(
                         "outbox.entryId", entry.entryId(),
@@ -240,7 +247,7 @@ public final class EngineImpl implements TaskEngine {
     @Override public void retire() { supervisor.retire(); }
 
     @Override
-    public io.github.invince.taskengine.api.DrainResult drain(Duration timeout) {
+    public DrainResult drain(Duration timeout) {
         paused.set(true);
         long deadline = System.nanoTime() + timeout.toNanos();
         BrokerStatus status = backend.broker().status();
@@ -249,7 +256,7 @@ public final class EngineImpl implements TaskEngine {
             if (status.ready() == 0 && inFlight.get() == 0 && status.delayed() == 0) break;
             try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
-        return new io.github.invince.taskengine.api.DrainResult(
+        return new DrainResult(
                 status.ready(), inFlight.get(), status.delayed(), 0);
     }
 
@@ -290,29 +297,29 @@ public final class EngineImpl implements TaskEngine {
 
     /** Routed entry used by RoutedEngine (routing package): submits with a persisted route decision. */
     @SuppressWarnings("unchecked")
-    public <I, O> io.github.invince.taskengine.api.TaskRef submitRouted(
+    public <I, O> TaskRef submitRouted(
             Fork<O> fork, TaskType<I, O> type, I input,
-            io.github.invince.taskengine.api.TaskOptions opts,
-            io.github.invince.taskengine.model.RouteDecision route) {
+            TaskOptions opts,
+            RouteDecision route) {
         if (!(fork instanceof ForkImpl)) {
             throw new IllegalArgumentException("submitRouted requires an engine-owned fork");
         }
         return ((ForkImpl<O>) fork).submitWithRoute(type, input, opts, route);
     }
 
-    Envelope buildEnvelope(io.github.invince.taskengine.model.TaskId taskId, Fork<?> fork, TaskType<?, ?> type,
-                           Object payload, io.github.invince.taskengine.api.TaskOptions options,
-                           io.github.invince.taskengine.model.RouteDecision route) {
+    Envelope buildEnvelope(TaskId taskId, Fork<?> fork, TaskType<?, ?> type,
+                           Object payload, TaskOptions options,
+                           RouteDecision route) {
         RetryPolicy policy = options.retryPolicy() != null ? options.retryPolicy()
                 : type.retryPolicy() != null ? type.retryPolicy() : config.defaultRetry();
         if (policy.maxAttempts() > 10_000) {
             throw new IllegalArgumentException("retry policy maxAttempts exceeds engine cap: " + policy.maxAttempts());
         }
-        java.time.Instant deadline = options.deadline();
+        Instant deadline = options.deadline();
         if (deadline == null && type.defaultTimeout() != null) {
-            deadline = java.time.Instant.now().plus(type.defaultTimeout());
+            deadline = Instant.now().plus(type.defaultTimeout());
         }
         return new Envelope(taskId, fork.id(), type.id(), 0, 1, payload, policy,
-                options.idempotencyKey(), options.priority(), deadline, options.tags(), java.time.Instant.now(), null, route);
+                options.idempotencyKey(), options.priority(), deadline, options.tags(), Instant.now(), null, route);
     }
 }

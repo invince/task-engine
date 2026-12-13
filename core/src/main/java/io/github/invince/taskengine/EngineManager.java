@@ -1,4 +1,6 @@
 package io.github.invince.taskengine;
+
+import java.util.Collections;
 import io.github.invince.taskengine.api.EngineStatus;
 
 import java.time.Duration;
@@ -104,7 +106,7 @@ public final class EngineManager implements AutoCloseable {
     public void close() {
         RuntimeException failure = null;
         List<TaskEngine> reversed = new ArrayList<>(engines.values());
-        java.util.Collections.reverse(reversed);
+        Collections.reverse(reversed);
         for (TaskEngine e : reversed) {
             try { e.close(); } catch (RuntimeException ex) { if (failure == null) failure = ex; }
         }

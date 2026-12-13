@@ -1,5 +1,8 @@
 package io.github.invince.taskengine.engine;
 
+import io.github.invince.taskengine.model.OutboxEntry;
+import java.util.Set;
+
 import io.github.invince.taskengine.spi.Completion;
 import io.github.invince.taskengine.spi.ConflictException;
 import io.github.invince.taskengine.model.Delivery;
@@ -51,7 +54,7 @@ public final class StandardForkLedger implements ForkLedger {
     public SubmitOutcome onSubmit(ForkId fork, Envelope envelope) {
         return retryOnConflict(() -> {
             SnapshotProjection projection = envelope.idempotencyKey() != null
-                    ? new SnapshotProjection(java.util.Set.of(), java.util.Set.of(envelope.idempotencyKey()), false)
+                    ? new SnapshotProjection(Set.of(), Set.of(envelope.idempotencyKey()), false)
                     : SnapshotProjection.forkOnly();
             ForkSnapshot snap = ops.snapshot(fork, projection);
             if (envelope.idempotencyKey() != null) {
@@ -89,7 +92,7 @@ public final class StandardForkLedger implements ForkLedger {
 
     @Override
     public Completion onSucceed(Delivery delivery, Object result,
-                                List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+                                List<OutboxEntry> outbox) {
         return transition(delivery, () -> {
             ForkSnapshot snap = snapshotFor(delivery);
             return policy.planSucceed(snap, delivery, result, outbox);
@@ -111,7 +114,7 @@ public final class StandardForkLedger implements ForkLedger {
 
     @Override
     public Completion onFail(Delivery delivery, TaskError error,
-                             List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+                             List<OutboxEntry> outbox) {
         return transition(delivery, () -> {
             ForkSnapshot snap = snapshotFor(delivery);
             return policy.planFail(snap, delivery, error, outbox);

@@ -1,5 +1,11 @@
 package io.github.invince.taskengine.task.redis;
 
+import io.github.invince.taskengine.model.OutboxEntry;
+import io.github.invince.taskengine.model.RouteDecision;
+import io.github.invince.taskengine.spi.VersionGuard;
+import java.util.Collection;
+import java.util.Comparator;
+
 import io.github.invince.taskengine.spi.ApplyResult;
 import io.github.invince.taskengine.model.BrokerStatus;
 import io.github.invince.taskengine.model.ClaimRequest;
@@ -104,7 +110,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     }
 
     /** Sentinel factory: masterName + sentinel addresses, optional password. */
-    public static RedisTaskBackendOps sentinel(String masterName, java.util.Set<HostAndPort> sentinels,
+    public static RedisTaskBackendOps sentinel(String masterName, Set<HostAndPort> sentinels,
                                                String password, Codec codec,
                                                Map<String, Class<?>> inputTypes,
                                                Map<String, Class<?>> resultTypes,
@@ -332,12 +338,12 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         return f;
     }
 
-    private io.github.invince.taskengine.model.RouteDecision decodeRouteFromFields(Map<String, String> f) {
+    private RouteDecision decodeRouteFromFields(Map<String, String> f) {
         String ruleId = f.getOrDefault("routeRuleId", "");
         if (ruleId.isEmpty()) return null;
         long at = Long.parseLong(f.getOrDefault("routeAtMs", "-1"));
-        return new io.github.invince.taskengine.model.RouteDecision(ruleId,
-                f.getOrDefault("routeTarget", ""), at < 0 ? null : java.time.Instant.ofEpochMilli(at));
+        return new RouteDecision(ruleId,
+                f.getOrDefault("routeTarget", ""), at < 0 ? null : Instant.ofEpochMilli(at));
     }
 
     private Envelope fromFields(Map<String, String> f) {
@@ -452,7 +458,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                     streamKey(Priority.LOW), delayedKey(), delayedDataKey(), dlqKey(), metaKey(), outboxKey());
             List<String> args = new ArrayList<>();
             args.add(Long.toString(plan.expectedVersion()));                       // ARGV[1]
-            args.add(plan.guard() == io.github.invince.taskengine.spi.VersionGuard.REQUIRED ? "1" : "0"); // ARGV[2]
+            args.add(plan.guard() == VersionGuard.REQUIRED ? "1" : "0"); // ARGV[2]
             long nowMs = System.currentTimeMillis();
             args.add(Long.toString(nowMs));                                        // ARGV[3]
             long retentionSec = retentionSeconds(plan);
@@ -493,7 +499,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                           .append("end end\n");
                 }
             }
-            java.util.List<TaskRecord> cancelCandidates = List.of();
+            List<TaskRecord> cancelCandidates = List.of();
             boolean hasCancel = plan.mutations().stream()
                     .anyMatch(m -> m instanceof TransitionPlan.Mutation.CancelSubtree);
             if (hasCancel) {
@@ -558,7 +564,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
 
     private void appendMutationScript(StringBuilder script, List<String> args, TransitionPlan plan,
                                       TransitionPlan.Mutation mutation, TaskRecord prevRecord, long nowMs,
-                                      java.util.List<TaskRecord> cancelCandidates) {
+                                      List<TaskRecord> cancelCandidates) {
         if (mutation instanceof TransitionPlan.Mutation.CreateFork c) {
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("state", "OPEN"); fields.put("version", 0);
@@ -632,7 +638,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                 if (rec.state() == TaskState.QUEUED || rec.state() == TaskState.READY) {
                     TaskRecord updated = new TaskRecord(rec.taskId(), TaskState.CANCELLED, rec.attempt(),
                             rec.sequence(), rec.typeId(), rec.idempotencyKey(), rec.error(), null, rec.owner(),
-                            rec.startedAt(), java.time.Instant.ofEpochMilli(nowMs), true, rec.route());
+                            rec.startedAt(), Instant.ofEpochMilli(nowMs), true, rec.route());
                     int i = args.size() + 1;
                     args.add(rec.taskId().value());
                     args.add(encodeTaskRecord(updated));
@@ -727,7 +733,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         catch (RuntimeException e) { throw new IllegalStateException("internal json encoding failed", e); }
     }
 
-    private String encodeOutboxEntry(io.github.invince.taskengine.model.OutboxEntry e) {
+    private String encodeOutboxEntry(OutboxEntry e) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("entryId", e.entryId());
         m.put("sourceTask", e.sourceTask().value());
@@ -744,7 +750,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     }
 
     @SuppressWarnings("unchecked")
-    private io.github.invince.taskengine.model.OutboxEntry decodeOutboxEntry(String raw) {
+    private OutboxEntry decodeOutboxEntry(String raw) {
         Map<String, Object> m = json.readValue(raw, Map.class);
         String typeId = String.valueOf(m.get("typeId"));
         Class<?> inType = inputTypes.get(typeId);
@@ -753,23 +759,23 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         if (inType != null && !b64.isEmpty()) {
             payload = codec.decode(Base64.getDecoder().decode(b64), (Class) inType);
         }
-        return new io.github.invince.taskengine.model.OutboxEntry(
+        return new OutboxEntry(
                 String.valueOf(m.get("entryId")),
-                io.github.invince.taskengine.model.TaskId.of(String.valueOf(m.get("sourceTask"))),
-                io.github.invince.taskengine.model.ForkId.of(String.valueOf(m.get("sourceFork"))),
+                TaskId.of(String.valueOf(m.get("sourceTask"))),
+                ForkId.of(String.valueOf(m.get("sourceFork"))),
                 typeId, payload,
-                java.time.Instant.ofEpochMilli(((Number) m.getOrDefault("createdAtMs", 0)).longValue()));
+                Instant.ofEpochMilli(((Number) m.getOrDefault("createdAtMs", 0)).longValue()));
     }
 
     @Override
-    public java.util.List<io.github.invince.taskengine.model.OutboxEntry> pollOutbox(int limit) {
-        if (limit <= 0) return java.util.List.of();
+    public List<OutboxEntry> pollOutbox(int limit) {
+        if (limit <= 0) return List.of();
         return withJedis(jedis -> jedis.lrange(outboxKey(), 0, limit - 1L).stream()
                 .map(this::decodeOutboxEntry).toList());
     }
 
     @Override
-    public void markOutboxSent(java.util.Collection<String> entryIds) {
+    public void markOutboxSent(Collection<String> entryIds) {
         withJedis(jedis -> {
             for (String id : entryIds) {
                 for (String raw : jedis.lrange(outboxKey(), 0, -1)) {
@@ -827,10 +833,10 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         }
     }
 
-    private io.github.invince.taskengine.model.RouteDecision decodeRoute(Map<String, Object> m) {
+    private RouteDecision decodeRoute(Map<String, Object> m) {
         String ruleId = emptyToNull(String.valueOf(m.getOrDefault("routeRuleId", "")));
         if (ruleId == null) return null;
-        return new io.github.invince.taskengine.model.RouteDecision(ruleId,
+        return new RouteDecision(ruleId,
                 String.valueOf(m.getOrDefault("routeTarget", "")),
                 epochOrNull(num(m.getOrDefault("routeAtMs", -1))));
     }
@@ -855,9 +861,9 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
             Map<String, String> head = jedis.hgetAll(forkHash(fork));
             if (head.isEmpty()) return ForkSnapshot.empty(fork);
             Map<TaskId, TaskRecord> tasks = readTasks(jedis, fork, projection);
-            java.util.Set<ForkId> children = projection.includeChildren()
+            Set<ForkId> children = projection.includeChildren()
                     ? jedis.smembers(childrenKey(fork)).stream().map(ForkId::of).collect(java.util.stream.Collectors.toSet())
-                    : java.util.Set.of();
+                    : Set.of();
             return new ForkSnapshot(fork,
                     parseLong(head.get("version")), ForkState.valueOf(head.getOrDefault("state", "OPEN")),
                     parseLong(head.get("submitted")), parseLong(head.get("pending")),
@@ -931,7 +937,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                 if (batch.size() < 1000) break;
                 start += batch.size();
             }
-            out.sort(java.util.Comparator.comparingLong(EncodedResult::sequence));
+            out.sort(Comparator.comparingLong(EncodedResult::sequence));
             return out;
         });
     }

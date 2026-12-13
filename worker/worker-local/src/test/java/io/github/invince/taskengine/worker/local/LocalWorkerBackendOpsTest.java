@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.worker.local;
 
+import java.time.Duration;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,5 +58,5 @@ class LocalWorkerBackendOpsTest {
         ops.close();
     }
 
-    private static long DurationSeconds(int s) { return java.time.Duration.ofSeconds(s).toNanos(); }
+    private static long DurationSeconds(int s) { return Duration.ofSeconds(s).toNanos(); }
 }

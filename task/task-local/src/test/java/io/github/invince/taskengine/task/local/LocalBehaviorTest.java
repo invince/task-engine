@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.task.local;
 
+import io.github.invince.taskengine.api.FatalTaskException;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -127,7 +129,7 @@ class LocalBehaviorTest {
     void failFastReturnsWhileSlowTaskStillRunning() throws Exception {
         CountDownLatch releaseSlow = new CountDownLatch(1);
         var bad = TaskType.of("demo.bad", String.class, String.class, (in, ctx) -> {
-            throw new io.github.invince.taskengine.api.FatalTaskException("boom");
+            throw new FatalTaskException("boom");
         });
         var slow = TaskType.of("demo.slow", String.class, String.class, (in, ctx) -> {
             releaseSlow.await(10, TimeUnit.SECONDS);
@@ -155,7 +157,7 @@ class LocalBehaviorTest {
     @Test
     void waitAllCollectsBothFailures() {
         var bad = TaskType.of("demo.bad", String.class, String.class, (in, ctx) -> {
-            throw new io.github.invince.taskengine.api.FatalTaskException("boom");
+            throw new FatalTaskException("boom");
         });
         engine = LocalTaskEngines.local(config(2), HandlerRegistry.of(bad));
         engine.start();

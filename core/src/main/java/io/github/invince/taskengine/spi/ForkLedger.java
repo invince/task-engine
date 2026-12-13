@@ -1,4 +1,6 @@
 package io.github.invince.taskengine.spi;
+
+import io.github.invince.taskengine.model.OutboxEntry;
 import io.github.invince.taskengine.api.ForkClosedException;
 import io.github.invince.taskengine.model.Delivery;
 import io.github.invince.taskengine.model.Envelope;
@@ -24,13 +26,13 @@ public interface ForkLedger {
 
     /** Succeed with outbox entries merged atomically into the terminal plan. */
     default Completion onSucceed(Delivery delivery, Object result,
-                                 List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+                                 List<OutboxEntry> outbox) {
         return onSucceed(delivery, result);
     }
 
     /** Fail (dead-letter) with outbox entries merged atomically into the terminal plan. */
     default Completion onFail(Delivery delivery, TaskError error,
-                              List<io.github.invince.taskengine.model.OutboxEntry> outbox) {
+                              List<OutboxEntry> outbox) {
         return onFail(delivery, error);
     }
     void onCancelTask(ForkId fork, TaskId task, TaskError reason);

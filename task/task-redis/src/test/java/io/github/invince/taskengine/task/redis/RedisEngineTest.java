@@ -1,5 +1,8 @@
 package io.github.invince.taskengine.task.redis;
 
+import io.github.invince.taskengine.model.SnapshotProjection;
+import java.util.UUID;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,7 +36,7 @@ class RedisEngineTest {
 
     private static GenericContainer<?> createRedis() {
         GenericContainer<?> c = new GenericContainer<>("redis:7-alpine");
-        c.setPortBindings(java.util.List.of("16379:6379"));
+        c.setPortBindings(List.of("16379:6379"));
         return c;
     }
 
@@ -112,7 +115,7 @@ class RedisEngineTest {
             fork.seal();
             fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
             var projected = lastOps.snapshot(fork.id(),
-                    io.github.invince.taskengine.model.SnapshotProjection.task(ref1.taskId()));
+                    SnapshotProjection.task(ref1.taskId()));
             assertEquals(1, projected.tasks().size());
             assertEquals(ref1.taskId(), projected.tasks().keySet().iterator().next());
             var full = lastOps.snapshot(fork.id());
@@ -122,7 +125,7 @@ class RedisEngineTest {
 
     @Test
     void fingerprintStoreIsMonotonicBySchema() {
-        String queue = "fp-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String queue = "fp-" + UUID.randomUUID().toString().substring(0, 8);
         var codec = JacksonCodec.cbor();
         Map<String, Class<?>> types = Map.of("demo.double", Integer.class);
         var ops = RedisTaskBackendOps.standalone(

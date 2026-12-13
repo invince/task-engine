@@ -1,5 +1,7 @@
 package io.github.invince.taskengine.model;
 
+import io.github.invince.taskengine.model.RouteDecision;
+
 import java.time.Instant;
 
 /** One task's ledger record inside its fork (state only, never the payload). */
@@ -8,4 +10,4 @@ public record TaskRecord(
         String typeId, String idempotencyKey,
         TaskError error, Instant visibleAt,
         String owner, Instant startedAt, Instant finishedAt, boolean cancelRequested,
-        io.github.invince.taskengine.model.RouteDecision route) {}
+        RouteDecision route) {}
