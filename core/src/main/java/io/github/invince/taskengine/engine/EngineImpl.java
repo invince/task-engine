@@ -56,7 +56,7 @@ public final class EngineImpl implements TaskEngine {
     private final String instanceId;
     private ScheduledExecutorService renewer;
     private ScheduledExecutorService outboxRelay;
-    private final java.util.Map<String, TaskEngine> outboxTargets = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, TaskEngine> outboxTargets = new ConcurrentHashMap<>();
 
     /**
      * Bind the delivery target for one outbox type: entries of this type are
