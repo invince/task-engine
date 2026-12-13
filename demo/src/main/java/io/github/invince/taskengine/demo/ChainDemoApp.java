@@ -23,15 +23,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * Three minimal chain scenarios over integer pipelines (local stack).
  *
  * <p>Scenario 1 — single next engine, 1:1:
- * engine1 doubles (5 -&gt; 10), engine2 receives the single value and adds 1 (-&gt; 11).
+ * 5 -[engine1 x2]-> 10 -[engine2 +1]-> 11.
  *
  * <p>Scenario 2 — single next engine, 1:N expansion:
- * engine1 doubles (5 -&gt; 10), the mapper expands to [9, 10, 11], engine2
- * multiplies each by 10 -&gt; [90, 100, 110].
+ * 5 -[engine1 x2]-> 10, mapper expands the single result into [9, 10, 11],
+ * one engine2 task per element (x10 each) -&gt; [90, 100, 110]; the demo sums
+ * the joined stage2 results (300).
  *
  * <p>Scenario 3 — multiple next engines:
- * engine1 doubles (5 -&gt; 10); main edge expands [10, 20] to engine2 (x10 -&gt; [100, 200]);
- * notify edge expands ["n:10"] to engine3 which records the notification.
+ * 5 -[engine1 x2]-> 10; main edge expands [10, 20] to engine2 (x10 -&gt; [100, 200],
+ * demo sums to 300); notify edge expands ["n:10"] to engine3 which records it.
  */
 public final class ChainDemoApp {
 
@@ -58,7 +59,7 @@ public final class ChainDemoApp {
         return TaskType.of(id, Integer.class, Integer.class, (n, ctx) -> n * 2);
     }
 
-    /** Scenario 1: engine2In = engine1Out (single value, 1:1). Returns stage2 result (11). */
+    /** Scenario 1: 5 -> engine1 x2 = 10 -> engine2 +1 = 11. Returns stage2 result (11). */
     static int runSingleNext(PrintStream out) {
         var stage1Plain = doubler("chain.s1.double");
         var stage2 = TaskType.of("chain.s1.plus1", Integer.class, Integer.class, (n, ctx) -> n + 1);
@@ -87,7 +88,7 @@ public final class ChainDemoApp {
         }
     }
 
-    /** Scenario 2: engine2In = List(engine1Out) expanded to [9, 10, 11]. Returns sum (300). */
+    /** Scenario 2: 5 -> 10 -> mapper [9, 10, 11] -> three engine2 tasks (x10) -> demo sums join results to 300. */
     static int runExpandingSingleNext(PrintStream out) {
         var stage1Plain = doubler("chain.s2.double");
         var stage2 = TaskType.of("chain.s2.x10", Integer.class, Integer.class, (n, ctx) -> n * 10);
@@ -121,7 +122,7 @@ public final class ChainDemoApp {
         }
     }
 
-    /** Scenario 3: main edge expands to engine2, notify edge expands to engine3. Returns engine2 sum (300). */
+    /** Scenario 3: 5 -> 10 -> main edge [10, 20] to engine2 (x10, demo sums to 300) plus notify edge ["n:10"] to engine3. */
     static int runMultiNext(PrintStream out) {
         List<String> notes = new CopyOnWriteArrayList<>();
         var stage1Plain = doubler("chain.s3.double");
