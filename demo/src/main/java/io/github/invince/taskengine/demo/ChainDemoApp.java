@@ -64,8 +64,9 @@ public final class ChainDemoApp {
         var stage2 = TaskType.of("chain.s1.plus1", Integer.class, Integer.class, (n, ctx) -> n + 1);
 
         var engine2 = LocalTaskEngines.local(config("chain-s1-e2"), HandlerRegistry.of(stage2));
-        var edges = List.of(NextEdge.main(engine2, stage2, r -> r));
-        var stage1 = ChainTypes.stage(stage1Plain, edges);
+        var edge = NextEdge.main(engine2, stage2, r -> r);
+        var stage1 = ChainTypes.stage(stage1Plain, edge);
+        var edges = List.of(edge);
         var engine1 = LocalTaskEngines.local(config("chain-s1-e1"), HandlerRegistry.of(stage1));
 
         try (EngineManager manager = EngineManager.builder()
@@ -92,9 +93,10 @@ public final class ChainDemoApp {
         var stage2 = TaskType.of("chain.s2.x10", Integer.class, Integer.class, (n, ctx) -> n * 10);
 
         var engine2 = LocalTaskEngines.local(config("chain-s2-e2"), HandlerRegistry.of(stage2));
-        var edges = List.of(NextEdge.main(engine2, stage2,
-                r -> List.of((Integer) r - 1, r, (Integer) r + 1)));
-        var stage1 = ChainTypes.stage(stage1Plain, edges);
+        var edge = NextEdge.main(engine2, stage2,
+                r -> List.of((Integer) r - 1, r, (Integer) r + 1));
+        var stage1 = ChainTypes.stage(stage1Plain, edge);
+        var edges = List.of(edge);
         var engine1 = LocalTaskEngines.local(config("chain-s2-e1"), HandlerRegistry.of(stage1));
 
         try (EngineManager manager = EngineManager.builder()
@@ -129,10 +131,10 @@ public final class ChainDemoApp {
 
         var engine2 = LocalTaskEngines.local(config("chain-s3-e2"), HandlerRegistry.of(stage2));
         var engine3 = LocalTaskEngines.local(config("chain-s3-e3"), HandlerRegistry.of(notify));
-        var edges = List.of(
-                NextEdge.main(engine2, stage2, r -> List.of(r, (Integer) r * 2)),
-                NextEdge.notify(engine3, notify, r -> List.of("n:" + r)));
-        var stage1 = ChainTypes.stage(stage1Plain, edges);
+        var mainEdge = NextEdge.main(engine2, stage2, r -> List.of(r, (Integer) r * 2));
+        var notifyEdge = NextEdge.notify(engine3, notify, r -> List.of("n:" + r));
+        var stage1 = ChainTypes.stage(stage1Plain, mainEdge, notifyEdge);
+        var edges = List.of(mainEdge, notifyEdge);
         var engine1 = LocalTaskEngines.local(config("chain-s3-e1"), HandlerRegistry.of(stage1));
 
         try (EngineManager manager = EngineManager.builder()
