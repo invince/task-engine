@@ -21,6 +21,8 @@ public class TaskEngineProperties {
     @Setter
     public static class Manager {
         private boolean exitWhenQuiesced;
+        /** How long the quiescence watcher waits before giving up (only used when exitWhenQuiesced). */
+        private Duration exitTimeout = Duration.ofMinutes(5);
         public boolean isExitWhenQuiesced() { return exitWhenQuiesced; }
     }
 

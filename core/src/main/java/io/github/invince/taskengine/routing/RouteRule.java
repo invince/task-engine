@@ -10,7 +10,7 @@ import java.util.Objects;
  * are submitted to {@code target}. Evaluation order is registration order
  * (first match wins); this record is the erased view held by RoutedEngine.
  */
-public record RouteRule<I>(String ruleId, TaskType<I, ?> type,
+record RouteRule<I>(String ruleId, TaskType<I, ?> type,
                            RoutePredicate<? super I> predicate, TaskEngine target) {
 
     public RouteRule {

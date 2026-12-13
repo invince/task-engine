@@ -40,10 +40,6 @@ public final class JacksonCodec implements Codec {
         return new JacksonCodec(CBORMapper.builder(CBORFactory.builder().build()).build(), Format.CBOR);
     }
 
-    public static JacksonCodec of(Format format) {
-        return format == Format.JSON ? json() : cbor();
-    }
-
     @Override public String contentType() { return format.contentType(); }
 
     @Override

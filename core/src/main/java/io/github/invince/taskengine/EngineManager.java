@@ -53,12 +53,6 @@ public final class EngineManager implements AutoCloseable {
 
     public void startAll() { startedAll = true; engines.values().forEach(TaskEngine::start); }
 
-    public void pauseAll() { engines.values().forEach(TaskEngine::pause); }
-
-    public void resumeAll() { engines.values().forEach(TaskEngine::resume); }
-
-    public void retireAll() { engines.values().forEach(TaskEngine::retire); }
-
     /** Waits until every registered engine reports quiescence or the timeout elapses. */
     public boolean awaitQuiescence(Duration timeout) {
         Instant deadline = Instant.now().plus(timeout);

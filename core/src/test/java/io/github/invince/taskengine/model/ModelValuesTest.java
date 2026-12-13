@@ -89,14 +89,6 @@ class ModelValuesTest {
         assertNull(f.tasks()); assertNull(f.idempotencyKeys()); assertTrue(f.includeChildren());
     }
 
-    @Test void spawnRequestFactoriesAndNulls() {
-        assertEquals(SpawnReason.ENGINE_START, SpawnRequest.engineStart(WorkerKind.PERMANENT).reason());
-        assertEquals(SpawnReason.DEMAND_SIGNAL, SpawnRequest.demand(WorkerKind.ONESHOT).reason());
-        assertEquals(SpawnReason.JOB_BOOTSTRAP, SpawnRequest.jobBootstrap(WorkerKind.ONESHOT).reason());
-        assertThrows(NullPointerException.class, () -> new SpawnRequest(null, SpawnReason.ENGINE_START));
-        assertThrows(NullPointerException.class, () -> new SpawnRequest(WorkerKind.PERMANENT, null));
-    }
-
     @Test void taskErrorOfNullAndTruncation() {
         var e = TaskError.of(null, true);
         assertNull(e.type()); assertNull(e.message()); assertNull(e.stackTrace()); assertTrue(e.retryable());

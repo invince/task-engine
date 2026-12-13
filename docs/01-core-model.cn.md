@@ -978,10 +978,6 @@ public enum WorkerKind { PERMANENT, ONESHOT }
 
 public enum SpawnMode { EAGER, LAZY }
 
-/** kind 来自请求方：如引擎默认配置、Job 引导请求、本地 unlimited 的提交钩子。 */
-public record SpawnRequest(WorkerKind kind, SpawnReason reason) {}
-
-public enum SpawnReason { ENGINE_START, DEMAND_SIGNAL, JOB_BOOTSTRAP }
 ```
 
 三个设置（`EngineConfig`，见 §6）：
@@ -1081,7 +1077,7 @@ Job 引导等进程级场景。supervisor 周期用 `WorkerBackendOps.list()` �
 `DrainResult` 报告 `queued / inFlight / delayed / openForks`，（三项分开报告，不合并为单一计数）。
 
 **EngineManager（多 engine 编排层）**：`main` 约定的绑定对象不是单个 engine，而是一个由 app 显式构造的
-`EngineManager`（非全局单例）——它聚合本进程全部 engine/supervisor，职责四件：`startAll()/stopAll()` 生命周期编排、
+`EngineManager`（非全局单例）——它聚合本进程全部 engine/supervisor，职责四件：`startAll()` 生命周期编排、
 全部 engine 的 quiescence 聚合（`exitWhenQuiesced` 配置开时统一 close 并递交退出）、全生态状态聚合（各 engine 的
 broker/ledger/worker 数汇总成一个状态视图供监控端点与指标用）、共享资源持有（同一 Redis/K8s 客户端连接池由它注入各 engine，
 关闭时最后释放）。producer 与 worker 同一份代码、靠配置装配差异：app 只构造 manager 并注册 engine（或 manager 按配置构建），不被强制任何 main 写法。

@@ -6,7 +6,7 @@ class JacksonCodecEdgeCasesTest{
  record Nested(String name,List<Map<String,Integer>> m,Req inner){}
  record Req(String id,int n){}
  @Test void nullValueAndContentTypes(){for(var c:List.of(JacksonCodec.json(),JacksonCodec.cbor())){assertNull(c.decode(c.encode(null,String.class),String.class));assertEquals(c==JacksonCodec.json()?"":c.contentType(),c.contentType());}}
- @Test void ofAndFormat(){assertEquals("application/json",JacksonCodec.Format.JSON.contentType());assertEquals("application/cbor",JacksonCodec.Format.CBOR.contentType());assertEquals("application/json",JacksonCodec.of(JacksonCodec.Format.JSON).contentType());assertEquals("application/cbor",JacksonCodec.of(JacksonCodec.Format.CBOR).contentType());}
+ @Test void formatContentTypes(){assertEquals("application/json",JacksonCodec.Format.JSON.contentType());assertEquals("application/cbor",JacksonCodec.Format.CBOR.contentType());}
  @Test void ctorNulls(){assertThrows(NullPointerException.class,()->new JacksonCodec(null,JacksonCodec.Format.JSON));assertThrows(NullPointerException.class,()->new JacksonCodec(new tools.jackson.databind.json.JsonMapper(),null));}
  @Test void nullTypeAndBytes(){var c=JacksonCodec.json();assertThrows(NullPointerException.class,()->c.encode("x",null));assertThrows(NullPointerException.class,()->c.decode(null,String.class));assertThrows(NullPointerException.class,()->c.decode(new byte[0],null));}
  @Test void emptyAndUnicodeAndNested(){var in=new Nested("héllo→🚀\n\t\"\\",List.of(Map.of("a",1,"b",2)),new Req("x",-5));for(var c:List.of(JacksonCodec.json(),JacksonCodec.cbor()))assertEquals(in,c.decode(c.encode(in,Nested.class),Nested.class));}

@@ -80,7 +80,15 @@ public class TaskEngineAutoConfiguration {
                 default -> throw new IllegalStateException("unknown taskengine backend: " + backendKind);
             }
         }
-        return builder.build();
+        var manager = builder.build();
+        if (props.getManager().isExitWhenQuiesced()) {
+            var timeout = props.getManager().getExitTimeout() == null
+                    ? java.time.Duration.ofMinutes(5) : props.getManager().getExitTimeout();
+            var watcher = new Thread(() -> manager.runUntilQuiesced(timeout), "taskengine-quiesce-watch");
+            watcher.setDaemon(true);
+            watcher.start();
+        }
+        return manager;
     }
 
     private TaskEngine buildRedisEngine(Pool<?> pool, TaskEngineProperties.Redis redisProps,

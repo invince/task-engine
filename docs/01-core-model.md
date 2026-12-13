@@ -974,10 +974,6 @@ public enum WorkerKind { PERMANENT, ONESHOT }
 
 public enum SpawnMode { EAGER, LAZY }
 
-/** kind comes from the requester: e.g. the engine's default configuration, a Job bootstrap request, a local unlimited submission hook. */
-public record SpawnRequest(WorkerKind kind, SpawnReason reason) {}
-
-public enum SpawnReason { ENGINE_START, DEMAND_SIGNAL, JOB_BOOTSTRAP }
 ```
 
 The three settings (`EngineConfig`, see §6):
@@ -1077,7 +1073,7 @@ Node-count scaling is decided by the `WorkerBackendOps` implementation (local th
 `DrainResult` reports `queued / inFlight / delayed / openForks` (the three items are reported separately, not merged into a single count).
 
 **EngineManager (multi-engine orchestration layer)**: the binding object conventionally used by `main` is not a single engine but an `EngineManager` explicitly constructed by the app
-(a non-global singleton) — it aggregates all engines/supervisors in this process, with four responsibilities: `startAll()/stopAll()` lifecycle orchestration,
+(a non-global singleton) — it aggregates all engines/supervisors in this process, with four responsibilities: `startAll()` lifecycle orchestration,
 quiescence aggregation of all engines (when the `exitWhenQuiesced` configuration is on, uniformly close and hand over exit), whole-ecosystem state aggregation (each engine's
 broker/ledger/worker counts summarized into one state view for monitoring endpoints and metrics), and shared resource holding (the same Redis/K8s client connection pool is injected by it into each engine,
 released last on close). Producer and worker are the same code, assembled differently by configuration: the app only constructs the manager and registers engines (or the manager builds them by configuration) and is not forced into any `main` writing style.

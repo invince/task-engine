@@ -23,7 +23,7 @@ import java.util.List;
  * outcome) out. No backend types, no IO. Structural transitions are REQUIRED;
  * completion-class transitions are SKIP (atomic deltas + fencing inside apply).
  */
-public final class LedgerPolicy {
+final class LedgerPolicy {
 
     public enum TransitionKind { APPLIED, STALE, CANCELLED }
 
@@ -31,7 +31,6 @@ public final class LedgerPolicy {
         public static Outcome applied(TransitionPlan plan) { return new Outcome(plan, TransitionKind.APPLIED); }
         public static Outcome stale() { return new Outcome(null, TransitionKind.STALE); }
         public static Outcome cancelled(TransitionPlan plan) { return new Outcome(plan, TransitionKind.CANCELLED); }
-        public boolean hasPlan() { return plan != null; }
     }
 
     public record StartOutcome(ForkLedgerStart decision, TransitionPlan plan) {}

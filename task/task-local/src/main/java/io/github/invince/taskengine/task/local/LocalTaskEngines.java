@@ -42,8 +42,4 @@ public final class LocalTaskEngines {
         return TaskEngines.of(backend, config, registry, new LocalCodec(), engineHooks);
     }
 
-    /** Producer-only local engine: submits/enqueues locally but runs no workers itself. */
-    public static TaskEngine producerOnly(EngineConfig config, HandlerRegistry registry) {
-        return local(config, registry, new NoOpWorkerBackendOps(), List.of());
-    }
 }

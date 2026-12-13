@@ -5,7 +5,6 @@ import lombok.extern.slf4j.Slf4j;
 import io.github.invince.taskengine.model.SpawnMode;
 
 import io.github.invince.taskengine.model.BrokerStatus;
-import io.github.invince.taskengine.model.SpawnRequest;
 import io.github.invince.taskengine.model.StopMode;
 import io.github.invince.taskengine.spi.WorkerBackendOps;
 import io.github.invince.taskengine.spi.WorkerHandle;

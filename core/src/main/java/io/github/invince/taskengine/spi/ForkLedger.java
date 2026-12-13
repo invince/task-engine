@@ -14,7 +14,7 @@ import io.github.invince.taskengine.model.TaskId;
 import java.time.Instant;
 import java.util.List;
 
-/** Authoritative fork/task state machine (see StandardForkLedger). */
+/** Authoritative fork/task state machine (standard implementation in engine package). */
 public interface ForkLedger {
     void createOrGet(ForkId id, ForkSpec spec);
 

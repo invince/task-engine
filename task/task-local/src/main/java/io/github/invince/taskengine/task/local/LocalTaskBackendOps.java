@@ -448,16 +448,12 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     }
 
     /** Test/ops visibility into dead letters. */
-        @Override
+    @Override
     public List<DeadLetterEntry> listDeadLetters(int limit) {
         if (limit <= 0) return List.of();
         return deadLetters.stream().limit(limit)
                 .map(d -> new DeadLetterEntry(d.envelope(), d.error(), d.at()))
                 .toList();
-    }
-
-public List<Envelope> deadLetterEnvelopes() {
-        return deadLetters.stream().map(DeadEntry::envelope).toList();
     }
 
     @Override

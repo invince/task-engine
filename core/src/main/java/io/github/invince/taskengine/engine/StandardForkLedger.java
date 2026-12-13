@@ -28,7 +28,7 @@ import java.util.function.Supplier;
  * The one standard ForkLedger implementation every backend shares.
  * Each transition: projected snapshot -> LedgerPolicy plan -> atomic apply.
  */
-public final class StandardForkLedger implements ForkLedger {
+final class StandardForkLedger implements ForkLedger {
     private static final int MAX_CONFLICT_RETRIES = 8;
 
     private final TaskBackendOps ops;

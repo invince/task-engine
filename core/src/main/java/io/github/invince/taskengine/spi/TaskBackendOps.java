@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 
 /**
  * The single task-level backend SPI: storage and delivery primitives only.
- * All fork/task semantics live in core (StandardForkLedger); a backend
+ * All fork/task semantics live in core (the standard engine-package implementation); a backend
  * implementation only has to make {@link #apply} atomic and honoured.
  */
 public interface TaskBackendOps extends AutoCloseable {
