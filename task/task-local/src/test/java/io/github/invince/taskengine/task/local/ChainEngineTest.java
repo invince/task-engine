@@ -71,8 +71,6 @@ class ChainEngineTest {
         var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
         var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyChained));
         var auditEngine = LocalTaskEngines.local(config(AUDIT_Q), HandlerRegistry.of(auditType));
-        orderEngine.bindOutboxTarget(notifyPlain.id(), notifyEngine);
-        notifyEngine.bindOutboxTarget(auditType.id(), auditEngine);
         manager = EngineManager.builder()
                 .engine(ORDER_Q, orderEngine)
                 .engine(NOTIFY_Q, notifyEngine)
@@ -84,6 +82,8 @@ class ChainEngineTest {
                 .stage(orderPlain, orderEngine)
                 .stage(notifyPlain, notifyEngine)
                 .stage(auditType, auditEngine)
+                .link(orderPlain, notifyPlain)
+                .link(notifyPlain, auditType)
                 .build();
 
         var ref = chain.dispatch(orderPlain, "A1");
@@ -107,5 +107,82 @@ class ChainEngineTest {
         } finally {
             e.close();
         }
+    }
+
+    @Test
+    void fanOutMainChainPlusNotifySideEdgeAndDeliverSmsEdge() throws Exception {
+        List<String> notifyReceived = new CopyOnWriteArrayList<>();
+        List<String> smsReceived = new CopyOnWriteArrayList<>();
+
+        var notify = TaskType.of("fan.notify", String.class, String.class,
+                (in, ctx) -> { notifyReceived.add(in); return "noted"; });
+        var sms = TaskType.of("fan.sms", String.class, String.class,
+                (in, ctx) -> { smsReceived.add(in); return "sent"; });
+        var deliverPlain = TaskType.of("fan.deliver", String.class, String.class,
+                (in, ctx) -> "delivered:" + in);
+        var deliver = ChainTypes.continuesTo(deliverPlain, sms, r -> "sms:" + r);
+        var orderPlain = TaskType.of("fan.order", String.class, String.class,
+                (in, ctx) -> "processed:" + in);
+        // main chain edge + side-effect edge on the same terminal stage
+        var order = ChainTypes.continuesTo(orderPlain, deliverPlain, r -> "deliver-for:" + r);
+        order = ChainTypes.continuesTo(order, notify, r -> "notify:" + r);
+
+        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
+        var deliverEngine = LocalTaskEngines.local(config("fan-deliver"), HandlerRegistry.of(deliver));
+        var notifyEngine = LocalTaskEngines.local(config("fan-notify"), HandlerRegistry.of(notify));
+        var smsEngine = LocalTaskEngines.local(config("fan-sms"), HandlerRegistry.of(sms));
+        manager = EngineManager.builder()
+                .engine("fan-order", orderEngine)
+                .engine("fan-deliver", deliverEngine)
+                .engine("fan-notify", notifyEngine)
+                .engine("fan-sms", smsEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(deliverPlain, deliverEngine)
+                .stage(notify, notifyEngine)
+                .stage(sms, smsEngine)
+                .link(orderPlain, deliverPlain)
+                .link(orderPlain, notify)
+                .link(deliverPlain, sms)
+                .build();
+
+        chain.dispatch(orderPlain, "A1");
+
+        awaitTrue("notify side edge delivered",
+                () -> notifyReceived.equals(List.of("notify:processed:A1")));
+        awaitTrue("deliver main chain then sms edge delivered",
+                () -> smsReceived.equals(List.of("sms:delivered:deliver-for:processed:A1")));
+    }
+
+    @Test
+    void failureContinuationDeliversOnDeadLetter() throws Exception {
+        List<String> compensations = new CopyOnWriteArrayList<>();
+        var compensate = TaskType.of("fan.compensate", String.class, String.class,
+                (in, ctx) -> { compensations.add(in); return "compensated"; });
+        var orderPlain = TaskType.of("fan.order", String.class, String.class,
+                (in, ctx) -> { throw new io.github.invince.taskengine.api.FatalTaskException("boom"); });
+        var order = ChainTypes.continuesOnFailureTo(orderPlain, compensate,
+                err -> "failed:" + err.getMessage());
+
+        var orderEngine = LocalTaskEngines.local(config("fan-order"), HandlerRegistry.of(order));
+        var compEngine = LocalTaskEngines.local(config("fan-comp"), HandlerRegistry.of(compensate));
+        manager = EngineManager.builder()
+                .engine("fan-order", orderEngine)
+                .engine("fan-comp", compEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(compensate, compEngine)
+                .link(orderPlain, compensate)
+                .build();
+
+        chain.dispatch(orderPlain, "A1");
+        awaitTrue("failure continuation delivered",
+                () -> compensations.equals(List.of("failed:boom")));
     }
 }

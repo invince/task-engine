@@ -44,4 +44,30 @@ public final class ChainTypes {
         return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
                 type.retryPolicy(), type.defaultTimeout(), hooks);
     }
+
+    /**
+     * Failure continuation: when {@code type} dead-letters, enqueue
+     * {@code nextType} on its bound engine with {@code mapper} applied to
+     * the failure. The failed stage's own terminal state is unaffected —
+     * this only records the follow-up entry in the same atomic plan.
+     */
+    @SuppressWarnings("unchecked")
+    public static <I, O, N> TaskType<I, O> continuesOnFailureTo(TaskType<I, O> type,
+                                                               TaskType<?, N> nextType,
+                                                               Function<? super Throwable, ?> mapper) {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(nextType, "nextType");
+        Objects.requireNonNull(mapper, "mapper");
+        var hook = new TaskLifecycle() {
+            @Override
+            public void onOutboxFailure(TaskContext ctx, Throwable error) {
+                Object nextInput = mapper.apply(error);
+                ctx.outbox().enqueue((TaskType<Object, N>) nextType, nextInput);
+            }
+        };
+        List<TaskLifecycle> hooks = new ArrayList<>(type.lifecycle());
+        hooks.add(hook);
+        return new TaskType<>(type.id(), type.inputType(), type.resultType(), type.handler(),
+                type.retryPolicy(), type.defaultTimeout(), hooks);
+    }
 }

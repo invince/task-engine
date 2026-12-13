@@ -5,6 +5,8 @@ import io.github.invince.taskengine.api.TaskRef;
 import io.github.invince.taskengine.api.TaskType;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -47,6 +49,7 @@ public final class ChainEngine {
 
     public static final class Builder {
         private final Map<String, TaskEngine> stageEngines = new LinkedHashMap<>();
+        private final List<String[]> links = new ArrayList<>();
 
         /** Register the engine serving {@code type} (one stage = one type = one engine). */
         public Builder stage(TaskType<?, ?> type, TaskEngine engine) {
@@ -59,9 +62,31 @@ public final class ChainEngine {
             return this;
         }
 
+        /**
+         * Declare a continuation edge {@code from -> to}: at build time the
+         * source stage engine binds {@code to} as its outbox delivery target,
+         * so the continuation hook's entry lands on the target stage engine.
+         * Both types must already be registered via {@link #stage}.
+         */
+        public Builder link(TaskType<?, ?> from, TaskType<?, ?> to) {
+            Objects.requireNonNull(from, "from");
+            Objects.requireNonNull(to, "to");
+            links.add(new String[]{from.id(), to.id()});
+            return this;
+        }
+
         public ChainEngine build() {
             if (stageEngines.isEmpty()) {
                 throw new IllegalStateException("chain needs at least one stage");
+            }
+            for (String[] link : links) {
+                var source = stageEngines.get(link[0]);
+                var target = stageEngines.get(link[1]);
+                if (source == null || target == null) {
+                    throw new IllegalStateException("chain link references unregistered stage: "
+                            + link[0] + " -> " + link[1]);
+                }
+                source.bindOutboxTarget(link[1], target);
             }
             return new ChainEngine(Map.copyOf(stageEngines));
         }

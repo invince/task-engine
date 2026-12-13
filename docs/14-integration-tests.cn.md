@@ -44,7 +44,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | task-local | `WorkerPullBehaviorTest` | 4 | EAGER 预拉、LAZY PERMANENT 按需拉且闲置复用、LAZY ONESHOT 一任务一槽位退出、显式 requestWorker bootstrap |
 | task-local | `RoutedEngineTest` | 6 | 路由规则命中、fallback、explain 不提交、决策落账（目标后端 TaskRecord）、重复 ruleId 拒绝、谓词异常中断提交 |
 | task-local | `OutboxTest` | 5 | handler enqueue 投递通知任务、onSuccess/onFailure 钩子 enqueue、重试尝试条目丢弃（终态恰一次） |
-| task-local | `ChainEngineTest` | 2 | 三引擎三段链经 outbox 续链钩子端到端（order→notify→audit，每跳 payload 映射）、重复 stage 与未知 type 拒绝 |
+| task-local | `ChainEngineTest` | 4 | 三引擎三段链经 outbox 续链钩子端到端（order→notify→audit，每跳 payload 映射）、重复 stage 与未知 type 拒绝 |
 | worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn 按幂等键去重、stop 中断后列表排空（含 list/stats 映射） |
 | task-redis | `RedisEngineTest` | 4 | submit/join（Streams+Lua）、重试延迟提升（ZSET+HASH→stream）、投影快照只取目标 task、指纹单调写入规则 |
 | task-redis | `OutboxRedisTest` | 1 | outbox 条目经 Lua RPUSH 与 succeed plan 一起落账、relay 投递通知任务、mark-sent 后 pending 排空 |
@@ -54,7 +54,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
 | demo | `RoutedIntegrationTest` | 3 | 经 TaskDispatcher 的路由 call（Redis 目标与本地回落）、dispatch 决策落账 Redis、explain 预测目标 |
 
-总计 84 个测试方法，参数化展开后 89 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
+总计 86 个测试方法，参数化展开后 91 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次）。
 
 ## 已知未覆盖（待补，按计划顺序）
 
