@@ -53,11 +53,12 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record round trip, bad-byte decode failure |
 | worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker idempotent spawn and build shape, exact stop by handle, list/stats state mapping (fake JobApi) |
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | Context assembly yields an EngineManager bean, the orders engine is built and call works |
+| spring-boot-starter | `ActuatorObservabilityTest` | 3 | Health indicator UP with per-engine details, submitted/completed counters, DLQ gauges and dead-letter counters after failure |
 | demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
 | demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
 | demo | `ChainDemoTest` | 4 | Minimal chain demos: 1:1 single next, 1:N expansion on one engine, multi-engine main+notify fan-out (numeric pipelines, sum-checked) |
 
-Total 101 test methods, 106 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 104 test methods, 109 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 

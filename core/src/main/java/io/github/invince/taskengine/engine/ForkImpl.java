@@ -85,7 +85,9 @@ final class ForkImpl<R> implements Fork<R> {
         var envelope = engine.buildEnvelope(TaskId.random(), this, type, input, opts, route);
         var outcome = engine.ledger().onSubmit(forkId, envelope);
         engine.onTaskSubmitted();
-        return new TaskRef(outcome.taskId(), forkId, outcome.sequence(), type.id(), route);
+        var ref = new TaskRef(outcome.taskId(), forkId, outcome.sequence(), type.id(), route);
+        engine.lifecycleChain().onSubmitted(ref, type.lifecycle());
+        return ref;
     }
 
     @Override

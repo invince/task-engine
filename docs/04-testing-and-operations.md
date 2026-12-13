@@ -106,6 +106,8 @@ worker.lease.renew_failures     counter   {queue}
 worker.lease.reclaimed          counter   {queue}
 ```
 
+> **Implementation status**: gauges (`worker.queue.depth`, `worker.tasks.in_flight`, `worker.delayed.depth`, `worker.dlq.depth`, `worker.workers.active`) and counters `submitted/completed/retried/dead_lettered` are implemented in the starter (`TaskEngineMeterBinder` + `MetricsLifecycle`, tags per docs/04 table). Join-latency and lease counters await core event hooks. Health: `TaskEngineHealthIndicator` reports UP with per-engine broker details.
+
 ### 2.3 Logging and tracing
 
 - Worker log MDC: `queue`, `taskId`, `forkId`, `type`, `attempt`.

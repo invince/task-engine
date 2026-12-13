@@ -22,7 +22,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import io.github.invince.taskengine.lifecycle.TaskLifecycle;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.util.List;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -43,7 +48,8 @@ import redis.clients.jedis.util.Pool;
 public class TaskEngineAutoConfiguration {
 
     @Bean(initMethod = "startAll", destroyMethod = "close")
-    public EngineManager engineManager(TaskEngineProperties props, ApplicationContext ctx) {
+    public EngineManager engineManager(TaskEngineProperties props, ApplicationContext ctx,
+                                        ObjectProvider<MeterRegistry> meterRegistry) {
         EngineManager.Builder builder = EngineManager.builder()
                 .exitWhenQuiesced(props.getManager().isExitWhenQuiesced())
                 .exitHandler(() -> System.exit(0));
@@ -62,13 +68,14 @@ public class TaskEngineAutoConfiguration {
             HandlerRegistry registry = registryFor(cfg, allTypes);
             String backendKind = cfg.getBackend() == null ? "local" : cfg.getBackend();
             switch (backendKind) {
-                case "local" -> builder.engine(name, LocalTaskEngines.local(config, registry));
+                case "local" -> builder.engine(name, LocalTaskEngines.local(config, registry,
+                        new LocalWorkerBackendOps(), metricsHooks(meterRegistry, config)));
                 case "redis" -> {
                     if (sharedPool == null) {
                         sharedPool = createPool(props.getRedis());
                         builder.sharedResource(sharedPool);
                     }
-                    builder.engine(name, buildRedisEngine(sharedPool, props.getRedis(), config, registry, cfg));
+                    builder.engine(name, buildRedisEngine(sharedPool, props.getRedis(), config, registry, cfg, meterRegistry));
                 }
                 default -> throw new IllegalStateException("unknown taskengine backend: " + backendKind);
             }
@@ -78,7 +85,8 @@ public class TaskEngineAutoConfiguration {
 
     private TaskEngine buildRedisEngine(Pool<?> pool, TaskEngineProperties.Redis redisProps,
                                         EngineConfig config, HandlerRegistry registry,
-                                        TaskEngineProperties.Engine cfg) {
+                                        TaskEngineProperties.Engine cfg,
+                                        ObjectProvider<MeterRegistry> meterRegistry) {
         var codec = JacksonCodec.cbor();
         Map<String, Class<?>> inputTypes = new HashMap<>();
         Map<String, Class<?>> resultTypes = new HashMap<>();
@@ -104,7 +112,7 @@ public class TaskEngineAutoConfiguration {
             default -> throw new IllegalStateException("unknown worker backend: " + cfg.getWorker());
         };
         var backend = new StandardEngineBackendFactory().of(taskOps, workerOps);
-        return TaskEngines.of(backend, config, registry, codec);
+        return TaskEngines.of(backend, config, registry, codec, metricsHooks(meterRegistry, config));
     }
 
     private Pool<?> createPool(TaskEngineProperties.Redis redisProps) {
@@ -134,6 +142,22 @@ public class TaskEngineAutoConfiguration {
         if (cfg.getVisibilityTimeout() != null) b.visibilityTimeout(cfg.getVisibilityTimeout());
         if (cfg.getRetention() != null) b.defaultForkRetention(cfg.getRetention());
         return b.build();
+    }
+
+    private List<TaskLifecycle> metricsHooks(ObjectProvider<MeterRegistry> meterRegistry, EngineConfig config) {
+        var registry = meterRegistry.getIfAvailable();
+        return registry == null ? List.of()
+                : List.of(new MetricsLifecycle(registry, config.queue(), config.role().name()));
+    }
+
+    @Bean
+    public TaskEngineHealthIndicator taskEngineHealthIndicator(EngineManager manager) {
+        return new TaskEngineHealthIndicator(manager);
+    }
+
+    @Bean
+    public TaskEngineMeterBinder taskEngineMeterBinder(EngineManager manager) {
+        return new TaskEngineMeterBinder(manager);
     }
 
     private HandlerRegistry registryFor(TaskEngineProperties.Engine cfg,

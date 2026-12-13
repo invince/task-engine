@@ -107,6 +107,8 @@ worker.lease.renew_failures     counter   {queue}
 worker.lease.reclaimed          counter   {queue}
 ```
 
+> **实现状态**：gauges（`worker.queue.depth`、`worker.tasks.in_flight`、`worker.delayed.depth`、`worker.dlq.depth`、`worker.workers.active`）与计数器 `submitted/completed/retried/dead_lettered` 已在 starter 落地（`TaskEngineMeterBinder` + `MetricsLifecycle`，标签按上表）。join 延迟与租约类计数器待核心事件钩子补齐。健康检查：`TaskEngineHealthIndicator` 在可报告各引擎状态时返回 UP 并附分引擎明细。
+
 ### 2.3 日志与追踪
 
 - worker 日志 MDC：`queue`、`taskId`、`forkId`、`type`、`attempt`。
