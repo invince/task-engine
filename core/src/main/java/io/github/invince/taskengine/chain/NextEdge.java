@@ -11,25 +11,27 @@ import java.util.function.Function;
  * A mapper result that is an {@link Iterable} expands to one task per
  * element (1:N); anything else is a single next input (1:1).
  *
- * @param mainChain true for the pipeline-advancing edge, false for a
- *                  side-effect notification edge (delivered the same way,
- *                  but not part of the main flow definition)
+ * <p>There is intentionally no main/side distinction on the edge: every
+ * edge is delivered the same way (recorded in the terminal plan, relayed
+ * to the bound target, waited by cascade join). Use the {@link #main} /
+ * {@link #notify} factories purely as call-site readability for the edge's
+ * role in the pipeline.
  */
 public record NextEdge(TaskEngine target, TaskType<?, ?> nextType,
-                       Function<Object, ?> mapper, boolean mainChain) {
+                       Function<Object, ?> mapper) {
     public NextEdge {
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(nextType, "nextType");
         Objects.requireNonNull(mapper, "mapper");
     }
 
-    /** Main-chain edge (1:1 or 1:N depending on the mapper result). */
+    /** Pipeline-advancing edge (1:1 or 1:N depending on the mapper result). */
     public static NextEdge main(TaskEngine target, TaskType<?, ?> nextType, Function<Object, ?> mapper) {
-        return new NextEdge(target, nextType, mapper, true);
+        return new NextEdge(target, nextType, mapper);
     }
 
     /** Side-effect notification edge: delivered like a chain edge, not main flow. */
     public static NextEdge notify(TaskEngine target, TaskType<?, ?> nextType, Function<Object, ?> mapper) {
-        return new NextEdge(target, nextType, mapper, false);
+        return new NextEdge(target, nextType, mapper);
     }
 }
