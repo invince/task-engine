@@ -53,8 +53,9 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | Context assembly yields an EngineManager bean, the orders engine is built and call works |
 | demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
 | demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
+| demo | `ChainDemoTest` | 3 | Minimal chain demos: 1:1 single next, 1:N expansion on one engine, multi-engine main+notify fan-out (numeric pipelines, sum-checked) |
 
-Total 92 test methods, 97 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 95 test methods, 100 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 
