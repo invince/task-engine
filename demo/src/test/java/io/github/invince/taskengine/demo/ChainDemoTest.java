@@ -36,9 +36,9 @@ class ChainDemoTest {
     void multiNextMainPlusNotify() {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         int sum = ChainDemoApp.runMultiNext(new PrintStream(buffer, true, StandardCharsets.UTF_8));
-        assertEquals(300, sum);
+        assertEquals(1310, sum);
         String out = buffer.toString(StandardCharsets.UTF_8);
-        assertTrue(out.contains("stage2=[100, 200] sum=300"), out);
-        assertTrue(out.contains("notes=[n:10]"), out);
+        assertTrue(out.contains("stage2=[100, 200]"), out);
+        assertTrue(out.contains("stage3=[1010] sum=1310"), out);
     }
 }

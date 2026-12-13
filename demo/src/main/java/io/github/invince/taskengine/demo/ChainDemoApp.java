@@ -15,9 +15,7 @@ import io.github.invince.taskengine.task.local.LocalTaskEngines;
 import java.io.PrintStream;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Three minimal chain scenarios over integer pipelines (local stack).
@@ -40,7 +38,7 @@ public final class ChainDemoApp {
         int r1 = runSingleNext(System.out);
         int r2 = runExpandingSingleNext(System.out);
         int r3 = runMultiNext(System.out);
-        if (r1 != 11 || r2 != 300 || r3 != 300) System.exit(1);
+        if (r1 != 11 || r2 != 300 || r3 != 1310) System.exit(1);
     }
 
     private static EngineConfig config(String queue) {
@@ -122,19 +120,17 @@ public final class ChainDemoApp {
         }
     }
 
-    /** Scenario 3: 5 -> 10 -> main edge [10, 20] to engine2 (x10, demo sums to 300) plus notify edge ["n:10"] to engine3. */
+    /** Scenario 3: 5 -> 10 -> edge A [10, 20] to engine2 (x10) and edge B [10] to engine3 (+1000); returns combined sum (1310). */
     static int runMultiNext(PrintStream out) {
-        List<String> notes = new CopyOnWriteArrayList<>();
         var stage1Plain = doubler("chain.s3.double");
         var stage2 = TaskType.of("chain.s3.x10", Integer.class, Integer.class, (n, ctx) -> n * 10);
-        var notify = TaskType.of("chain.s3.notify", String.class, String.class,
-                (in, ctx) -> { notes.add(in); return "noted"; });
+        var stage3 = TaskType.of("chain.s3.plus1000", Integer.class, Integer.class, (n, ctx) -> n + 1000);
 
         var engine2 = LocalTaskEngines.local(config("chain-s3-e2"), HandlerRegistry.of(stage2));
-        var engine3 = LocalTaskEngines.local(config("chain-s3-e3"), HandlerRegistry.of(notify));
+        var engine3 = LocalTaskEngines.local(config("chain-s3-e3"), HandlerRegistry.of(stage3));
         var mainEdge = NextEdge.main(engine2, stage2, r -> List.of(r, (Integer) r * 2));
-        var notifyEdge = NextEdge.notify(engine3, notify, r -> List.of("n:" + r));
-        var stage1 = ChainTypes.stage(stage1Plain, mainEdge, notifyEdge);
+        var secondEdge = NextEdge.main(engine3, stage3, r -> List.of(r));
+        var stage1 = ChainTypes.stage(stage1Plain, mainEdge, secondEdge);
         var engine1 = LocalTaskEngines.local(config("chain-s3-e1"), HandlerRegistry.of(stage1));
 
         try (EngineManager manager = EngineManager.builder()
@@ -143,11 +139,11 @@ public final class ChainDemoApp {
                 .engine("chain-s3-e3", engine3)
                 .build()) {
             manager.startAll();
-            var stage1Decl = new Stage<>(engine1, stage1, mainEdge, notifyEdge);
+            var stage1Decl = new Stage<>(engine1, stage1, mainEdge, secondEdge);
             var chained = ChainedEngine.builder()
                     .stage(stage1Decl)
                     .stage(new Stage<>(engine2, stage2))
-                    .stage(new Stage<>(engine3, notify))
+                    .stage(new Stage<>(engine3, stage3))
                     .build();
             var started = chained.start(5);
             var joined = started.join(Duration.ofSeconds(10));
@@ -156,11 +152,14 @@ public final class ChainDemoApp {
                     .filter(s -> s.queue().equals("chain-s3-e2"))
                     .flatMap(s -> s.results().stream())
                     .map(v -> (Integer) v).sorted().toList();
-            int sum = stage2Out.stream().mapToInt(Integer::intValue).sum();
-            var sortedNotes = new ArrayList<>(notes);
-            sortedNotes.sort(Comparator.naturalOrder());
-            out.println("s3: 5 -> stage1=" + stage1Out + " stage2=" + stage2Out + " sum=" + sum
-                    + " notes=" + sortedNotes);
+            var stage3Out = joined.stages().stream()
+                    .filter(s -> s.queue().equals("chain-s3-e3"))
+                    .flatMap(s -> s.results().stream())
+                    .map(v -> (Integer) v).sorted().toList();
+            int sum = stage2Out.stream().mapToInt(Integer::intValue).sum()
+                    + stage3Out.stream().mapToInt(Integer::intValue).sum();
+            out.println("s3: 5 -> stage1=" + stage1Out + " stage2=" + stage2Out
+                    + " stage3=" + stage3Out + " sum=" + sum);
             return sum;
         }
     }
