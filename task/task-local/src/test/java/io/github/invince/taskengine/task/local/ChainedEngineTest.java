@@ -9,7 +9,7 @@ import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
-import io.github.invince.taskengine.chain.ChainEngine;
+import io.github.invince.taskengine.chain.ChainedEngine;
 import io.github.invince.taskengine.chain.NextEdge;
 import io.github.invince.taskengine.chain.Stage;
 import io.github.invince.taskengine.chain.ChainTypes;
@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
  * order --outbox--> notify --outbox--> audit. Continuation payloads are
  * transformed by each link's mapper; delivery rides the source engine relay.
  */
-class ChainEngineTest {
+class ChainedEngineTest {
     static final String ORDER_Q = "chain-order";
     static final String NOTIFY_Q = "chain-notify";
     static final String AUDIT_Q = "chain-audit";
@@ -85,7 +85,7 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(notifyPlain, notifyEngine)
                 .stage(auditType, auditEngine)
@@ -106,7 +106,7 @@ class ChainEngineTest {
         var t = TaskType.of("chain.x", String.class, String.class, (in, ctx) -> in);
         var e = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(t));
         try {
-            var builder = ChainEngine.builder().stage(t, e);
+            var builder = ChainedEngine.builder().stage(t, e);
             assertThrows(IllegalStateException.class, () -> builder.stage(t, e));
             var chain = builder.build();
             var other = TaskType.of("chain.other", String.class, String.class, (in, ctx) -> in);
@@ -146,7 +146,7 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(deliverPlain, deliverEngine)
                 .stage(notify, notifyEngine)
@@ -182,7 +182,7 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(compensate, compEngine)
                 .then(orderPlain, compensate)
@@ -211,7 +211,7 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(item, itemEngine)
                 .then(orderPlain, item)
@@ -239,7 +239,7 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(item, itemEngine)
                 .then(orderPlain, item)
@@ -269,7 +269,7 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(notifyPlain, notifyEngine)
                 .stage(auditType, auditEngine)
@@ -277,15 +277,15 @@ class ChainEngineTest {
                 .then(notifyPlain, auditType)
                 .build();
 
-        var started = chain.startChain(orderPlain, "A1");
-        var result = chain.join(started.chainId(), Duration.ofSeconds(10));
+        var started = chain.start(orderPlain, "A1");
+        var result = started.join(Duration.ofSeconds(10));
         assertEquals(false, result.timedOut());
         assertEquals(3, result.stages().size());
         assertEquals(List.of("processed:A1"), result.stages().get(0).results());
         assertEquals(List.of("noted:stage2:processed:A1"), result.stages().get(1).results());
         assertEquals(List.of("audited"), result.stages().get(2).results());
 
-        String gathered = chain.gather(started.chainId(), Duration.ofSeconds(5),
+        String gathered = started.gather(Duration.ofSeconds(5),
                 r -> r.stages().stream().map(s -> String.valueOf(s.results())).reduce("", (a, b) -> a + b));
         assertTrue(gathered.contains("noted:stage2:processed:A1"));
     }
@@ -311,20 +311,20 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(slowAudit, auditEngine)
                 .then(orderPlain, slowAudit)
                 .build();
 
-        var started = chain.startChain(orderPlain, "A1");
+        var started = chain.start(orderPlain, "A1");
         assertTrue(auditEntered.await(5, TimeUnit.SECONDS));
-        var partial = chain.join(started.chainId(), Duration.ofMillis(150));
+        var partial = started.join(Duration.ofMillis(150));
         assertEquals(true, partial.timedOut());
         assertEquals(1, partial.stages().size());
 
         releaseAudit.countDown();
-        var complete = chain.join(started.chainId(), Duration.ofSeconds(10));
+        var complete = started.join(Duration.ofSeconds(10));
         assertEquals(false, complete.timedOut());
         assertEquals(2, complete.stages().size());
     }
@@ -350,24 +350,24 @@ class ChainEngineTest {
                 .build();
         manager.startAll();
 
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderPlain, orderEngine)
                 .stage(notifyPlain, notifyEngine)
                 .then(orderPlain, notifyPlain)
                 .build();
 
-        var started = chain.startChain(orderPlain, "A1");
+        var started = chain.start(orderPlain, "A1");
         assertTrue(orderEntered.await(5, TimeUnit.SECONDS));
-        assertEquals(true, chain.cancel(started.chainId()));
+        assertEquals(true, started.cancel());
         releaseOrder.countDown();
 
-        var result = chain.join(started.chainId(), Duration.ofSeconds(10));
+        var result = started.join(Duration.ofSeconds(10));
         assertEquals(false, result.timedOut());
         assertEquals(1, result.stages().size());
         assertEquals(ForkState.CANCELLED, result.stages().get(0).state());
         Thread.sleep(300);
         assertTrue(auditReceived.isEmpty(), "downstream must never start after cancel");
-        assertEquals(false, chain.cancel("no-such-chain"));
+        assertEquals(true, started.cancel()); // idempotent on a known chain
     }
 
     @Test
@@ -406,7 +406,7 @@ class ChainEngineTest {
         manager.startAll();
 
         var orderStageDecl = new Stage<>(orderEngine, orderDecorated, orderEdges);
-        var chain = ChainEngine.builder()
+        var chain = ChainedEngine.builder()
                 .stage(orderStageDecl)
                 .stage(new Stage<>(deliverEngine, deliverDecorated,
                         List.of(NextEdge.notify(smsEngine, sms, r -> "sms:" + r))))
@@ -414,8 +414,8 @@ class ChainEngineTest {
                 .stage(new Stage<>(smsEngine, sms, List.of()))
                 .build();
 
-        var started = chain.startChain("A1");
-        var result = chain.join(started.chainId(), Duration.ofSeconds(10));
+        var started = chain.start("A1");
+        var result = started.join(Duration.ofSeconds(10));
         assertEquals(false, result.timedOut());
         assertEquals(4, result.stages().size());
         assertEquals(List.of("notify:processed:A1"), notifyReceived);
@@ -427,10 +427,47 @@ class ChainEngineTest {
         var t1 = TaskType.of("chain.head", Integer.class, String.class, (in, ctx) -> "x");
         var e1 = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(t1));
         try {
-            var chain = ChainEngine.builder().stage(t1, e1).build();
-            assertThrows(IllegalArgumentException.class, () -> chain.startChain("not-an-int"));
+            var chain = ChainedEngine.builder().stage(t1, e1).build();
+            assertThrows(IllegalArgumentException.class, () -> chain.start("not-an-int"));
         } finally {
             e1.close();
         }
+    }
+
+    @Test
+    void sameTopologyStartsIndependentConcurrentChains() throws Exception {
+        var notifyPlain = TaskType.of("chain.notify", String.class, String.class,
+                (in, ctx) -> "noted:" + in);
+        var orderPlain = TaskType.of("chain.order", String.class, String.class,
+                (in, ctx) -> "processed:" + in);
+        var orderChained = ChainTypes.continuesTo(orderPlain, notifyPlain, r -> "n:" + r);
+
+        var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderChained));
+        var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(notifyPlain));
+        manager = EngineManager.builder()
+                .engine(ORDER_Q, orderEngine)
+                .engine(NOTIFY_Q, notifyEngine)
+                .build();
+        manager.startAll();
+
+        // one topology, two executions (the Engine/Fork split: ChainedEngine is reusable)
+        var chained = ChainedEngine.builder()
+                .stage(orderPlain, orderEngine)
+                .stage(notifyPlain, notifyEngine)
+                .then(orderPlain, notifyPlain)
+                .build();
+
+        var first = chained.start("A1");
+        var second = chained.start("B2");
+        var firstJoin = first.join(Duration.ofSeconds(10));
+        var secondJoin = second.join(Duration.ofSeconds(10));
+
+        assertEquals(false, firstJoin.timedOut());
+        assertEquals(false, secondJoin.timedOut());
+        assertEquals(List.of("processed:A1"), firstJoin.stages().get(0).results());
+        assertEquals(List.of("noted:n:processed:A1"), firstJoin.stages().get(1).results());
+        assertEquals(List.of("processed:B2"), secondJoin.stages().get(0).results());
+        assertEquals(List.of("noted:n:processed:B2"), secondJoin.stages().get(1).results());
+        assertTrue(!first.chainId().equals(second.chainId()));
     }
 }

@@ -28,16 +28,13 @@ import java.util.function.Function;
  * {@link ChainTypes#continuesTo} hooks on the stage types, delivered by the
  * source engine's outbox relay to the bound target engine.
  *
- * <p>{@link #startChain} stamps a chain id that propagates through every
+ * <p>{@link #start} stamps a chain id that propagates through every
  * continuation entry; {@link #join} cascades stage by stage (wait stage,
  * then next) and {@link #cancel} stops production (pending entries purged)
  * then cancels recorded stage forks in order. The execution registry is
  * in-JVM: join/cancel work for chains driven from this process.
  */
-public final class ChainEngine {
-
-    /** Receipt of a started chain: correlation id plus the entry task receipt. */
-    public record ChainRef(String chainId, TaskRef entry) {}
+public final class ChainedEngine {
 
     /** One settled stage fork inside a join result. */
     public record StageOutcome(String queue, ForkId forkId, ForkState state,
@@ -52,7 +49,7 @@ public final class ChainEngine {
     private final Stage<?, ?> entryStage;
     private final Map<String, List<StageFork>> chains = new ConcurrentHashMap<>();
 
-    private ChainEngine(Map<String, TaskEngine> stageEngines, Stage<?, ?> entryStage) {
+    ChainedEngine(Map<String, TaskEngine> stageEngines, Stage<?, ?> entryStage) {
         this.stageEngines = stageEngines;
         this.entryStage = entryStage;
         for (TaskEngine engine : stageEngines.values()) {
@@ -103,7 +100,7 @@ public final class ChainEngine {
      * Start a joinable chain: generates the chain id, stamps it on the entry
      * task, and records the entry fork for join/cancel bookkeeping.
      */
-    public <I, O> ChainRef startChain(TaskType<I, O> type, I input) {
+    public <I, O> Chain start(TaskType<I, O> type, I input) {
         String chainId = UUID.randomUUID().toString();
         var engine = engineFor(type);
         Fork<O> fork = engine.fork(ForkOptions.defaults("chain:" + type.id()));
@@ -111,7 +108,7 @@ public final class ChainEngine {
         TaskRef ref = fork.submit(type, input, options);
         fork.seal();
         recordFork(chainId, engine, fork.id());
-        return new ChainRef(chainId, ref);
+        return new Chain(this, chainId, ref);
     }
 
     /**
@@ -126,24 +123,24 @@ public final class ChainEngine {
      * validated against the entry stage's input type.
      */
     @SuppressWarnings("unchecked")
-    public <I> ChainRef startChain(I input) {
+    public <I> Chain start(I input) {
         Objects.requireNonNull(entryStage, "entryStage");
         if (!entryStage.type().inputType().isInstance(input)) {
             throw new IllegalArgumentException("chain entry input type mismatch: expected "
                     + entryStage.type().inputType().getSimpleName() + " but got "
                     + (input == null ? "null" : input.getClass().getSimpleName()));
         }
-        return startChain((Stage<Object, Object>) entryStage, (Object) input);
+        return start((Stage<Object, Object>) entryStage, (Object) input);
     }
 
-    public <I, O> ChainRef startChain(Stage<I, O> stage, I input) {
+    public <I, O> Chain start(Stage<I, O> stage, I input) {
         Objects.requireNonNull(stage, "stage");
         var registered = engineFor(stage.type());
         if (registered != stage.engine()) {
             throw new IllegalArgumentException("stage engine does not match the registered engine for type: "
                     + stage.type().id());
         }
-        return startChain(stage.type(), input);
+        return start(stage.type(), input);
     }
 
     /** Synchronous entry execution on its stage engine (continuation still async via outbox). */
@@ -172,7 +169,7 @@ public final class ChainEngine {
      * this chain, or the timeout elapses ({@code timedOut} in the result,
      * with the stages settled so far).
      */
-    public ChainJoinResult join(String chainId, Duration timeout) {
+    ChainJoinResult joinChain(String chainId, Duration timeout) {
         Objects.requireNonNull(chainId, "chainId");
         Objects.requireNonNull(timeout, "timeout");
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -207,9 +204,8 @@ public final class ChainEngine {
         }
     }
 
-    /** Join and merge stage outcomes with the caller's gather function. */
-    public <G> G gather(String chainId, Duration timeout, Function<ChainJoinResult, G> gatherFn) {
-        var result = join(chainId, timeout);
+    <G> G gatherChain(String chainId, Duration timeout, Function<ChainJoinResult, G> gatherFn) {
+        var result = joinChain(chainId, timeout);
         if (result.timedOut()) {
             throw new IllegalStateException("chain join timed out: " + chainId);
         }
@@ -221,7 +217,7 @@ public final class ChainEngine {
      * producing downstream work), then cancel recorded stage forks in order.
      * Returns false when the chain id is unknown to this facade.
      */
-    public boolean cancel(String chainId) {
+    boolean cancelChain(String chainId) {
         var forks = forksOf(chainId);
         if (forks.isEmpty()) return false;
         var engines = new LinkedHashSet<TaskEngine>();
@@ -298,7 +294,7 @@ public final class ChainEngine {
             return this;
         }
 
-        public ChainEngine build() {
+        public ChainedEngine build() {
             if (stageEngines.isEmpty()) {
                 throw new IllegalStateException("chain needs at least one stage");
             }
@@ -316,7 +312,7 @@ public final class ChainEngine {
                 }
                 source.bindOutboxTarget(link.toTypeId(), target);
             }
-            return new ChainEngine(Map.copyOf(stageEngines), entryStage);
+            return new ChainedEngine(Map.copyOf(stageEngines), entryStage);
         }
     }
 }

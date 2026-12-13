@@ -5,7 +5,7 @@ import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
-import io.github.invince.taskengine.chain.ChainEngine;
+import io.github.invince.taskengine.chain.ChainedEngine;
 import io.github.invince.taskengine.chain.ChainTypes;
 import io.github.invince.taskengine.chain.NextEdge;
 import io.github.invince.taskengine.chain.Stage;
@@ -74,12 +74,12 @@ public final class ChainDemoApp {
                 .build()) {
             manager.startAll();
             var stage1Decl = new Stage<>(engine1, stage1, edge);
-            var chain = ChainEngine.builder()
+            var chained = ChainedEngine.builder()
                     .stage(stage1Decl)
                     .stage(new Stage<>(engine2, stage2))
                     .build();
-            var started = chain.startChain(5);
-            var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
+            var started = chained.start(5);
+            var joined = started.join(Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
             int stage2Out = (Integer) joined.stages().get(1).results().get(0);
             out.println("s1: 5 -> stage1=" + stage1Out + " stage2=" + stage2Out);
@@ -104,12 +104,12 @@ public final class ChainDemoApp {
                 .build()) {
             manager.startAll();
             var stage1Decl = new Stage<>(engine1, stage1, edge);
-            var chain = ChainEngine.builder()
+            var chained = ChainedEngine.builder()
                     .stage(stage1Decl)
                     .stage(new Stage<>(engine2, stage2))
                     .build();
-            var started = chain.startChain(5);
-            var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
+            var started = chained.start(5);
+            var joined = started.join(Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
             var stage2Out = joined.stages().stream()
                     .filter(s -> s.queue().equals("chain-s2-e2"))
@@ -143,13 +143,13 @@ public final class ChainDemoApp {
                 .build()) {
             manager.startAll();
             var stage1Decl = new Stage<>(engine1, stage1, mainEdge, notifyEdge);
-            var chain = ChainEngine.builder()
+            var chained = ChainedEngine.builder()
                     .stage(stage1Decl)
                     .stage(new Stage<>(engine2, stage2))
                     .stage(new Stage<>(engine3, notify))
                     .build();
-            var started = chain.startChain(5);
-            var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
+            var started = chained.start(5);
+            var joined = started.join(Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
             var stage2Out = joined.stages().stream()
                     .filter(s -> s.queue().equals("chain-s3-e2"))

@@ -106,7 +106,7 @@ public final class ChainTypes {
      * Build the decorated stage type from its outgoing edges: one terminal
      * hook per edge applies the edge mapper to this stage's result and
      * enqueues onto the bound target engine (binding is wired by
-     * {@code ChainEngine} from the same edge list — see {@link Stage}).
+     * {@code ChainedEngine} from the same edge list — see {@link Stage}).
      * Mapper result {@link Iterable} expands to many next tasks, anything
      * else is a single next input; null elements are skipped.
      */
