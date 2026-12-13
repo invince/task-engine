@@ -103,11 +103,12 @@ public final class ChainDemoApp {
                 .engine("chain-s2-e2", engine2)
                 .build()) {
             manager.startAll();
+            var stage1Decl = new Stage<>(engine1, stage1, edge);
             var chain = ChainEngine.builder()
-                    .stage(new Stage<>(engine1, stage1, edge))
-                    .stage(new Stage<>(engine2, stage2, List.of()))
+                    .stage(stage1Decl)
+                    .stage(new Stage<>(engine2, stage2))
                     .build();
-            var started = chain.startChain(stage1Plain, 5);
+            var started = chain.startChain(stage1Decl, 5);
             var joined = chain.join(started.chainId(), Duration.ofSeconds(10));
             int stage1Out = (Integer) joined.stages().get(0).results().get(0);
             var stage2Out = joined.stages().stream()
