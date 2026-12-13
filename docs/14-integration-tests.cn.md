@@ -52,6 +52,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | task-redis | `OutboxRedisTest` | 1 | outbox 条目经 Lua RPUSH 与 succeed plan 一起落账、relay 投递通知任务、mark-sent 后 pending 排空 |
 | codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record 往返、坏字节解码失败 |
 | worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker 幂等 spawn 与构建形状、按 handle 精确 stop、list/stats 状态映射（fake JobApi） |
+| worker-k8s | `K8sRealClusterSmokeTest` | 1 | 真集群冒烟（环境变量门控 TASKENGINE_K8S_SMOKE=true）：对真实 API server 的 spawn/list/stats/stop，使用一次性命名空间 |
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
 | spring-boot-starter | `ActuatorObservabilityTest` | 3 | 健康指示器 UP 与分引擎明细、提交/完成计数器、失败后死信计数器与 DLQ gauge |
 | admin | `TaskEngineAdminEndpointTest` | 3 | 只读端点视图（engines/deadLetters/fork）与自动配置注册 |
@@ -61,7 +62,7 @@ mvn -pl demo -am test -Dtest=FeatureIntegrationTest
 | demo | `RoutedIntegrationTest` | 3 | 经 TaskDispatcher 的路由 call（Redis 目标与本地回落）、dispatch 决策落账 Redis、explain 预测目标 |
 | demo | `ChainDemoTest` | 4 | 极简链式 demo：1:1 单续、单引擎 1:N 展开、多引擎主链+通知扇出（数字流水线，sum 校验） |
 
-总计 133 个测试方法，参数化展开后 138 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次；TCK 12 场景 × 2 后端 = 24 次执行）。
+总计 134 个测试方法，参数化展开后 138 次执行（IT 矩阵 5 场景 × 2 后端 = 10 次；TCK 12 场景 × 2 后端 = 24 次执行）。
 
 ## 已知未覆盖（待补，按计划顺序）
 

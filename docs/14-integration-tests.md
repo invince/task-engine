@@ -52,6 +52,7 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | task-redis | `OutboxRedisTest` | 1 | Outbox entry persisted via Lua RPUSH in the succeed plan, relay delivers notification task, pending drains after mark-sent |
 | codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record round trip, bad-byte decode failure |
 | worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker idempotent spawn and build shape, exact stop by handle, list/stats state mapping (fake JobApi) |
+| worker-k8s | `K8sRealClusterSmokeTest` | 1 | Real-cluster smoke (env-gated TASKENGINE_K8S_SMOKE=true): spawn/list/stats/stop against a live API server in a throwaway namespace |
 | spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | Context assembly yields an EngineManager bean, the orders engine is built and call works |
 | spring-boot-starter | `ActuatorObservabilityTest` | 3 | Health indicator UP with per-engine details, submitted/completed counters, DLQ gauges and dead-letter counters after failure |
 | admin | `TaskEngineAdminEndpointTest` | 3 | Read-only endpoint views (engines/deadLetters/fork) and auto-configuration registration |
@@ -61,7 +62,7 @@ The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum o
 | demo | `RoutedIntegrationTest` | 3 | Routed call to Redis target vs local fallback via TaskDispatcher, dispatch decision persisted in Redis ledger, explain predicts target |
 | demo | `ChainDemoTest` | 4 | Minimal chain demos: 1:1 single next, 1:N expansion on one engine, multi-engine main+notify fan-out (numeric pipelines, sum-checked) |
 
-Total 133 test methods, 138 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10; TCK 12 scenarios × 2 backends = 24 executions). after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
+Total 134 test methods, 138 executions after parameterization expands (IT matrix 5 scenarios × 2 backends = 10; TCK 12 scenarios × 2 backends = 24 executions). after parameterization expands (IT matrix 5 scenarios × 2 backends = 10).
 
 ## Known uncovered areas (to be added, in planned order)
 
