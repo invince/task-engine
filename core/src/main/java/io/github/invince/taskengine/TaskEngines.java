@@ -2,7 +2,7 @@ package io.github.invince.taskengine;
 
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.HandlerRegistry;
-import io.github.invince.taskengine.engine.EngineAssembly;
+import io.github.invince.taskengine.engine.EngineImpl;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.spi.Codec;
 import io.github.invince.taskengine.spi.EngineBackend;
@@ -29,6 +29,6 @@ public final class TaskEngines {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(codec, "codec");
         Objects.requireNonNull(engineHooks, "engineHooks");
-        return EngineAssembly.of(backend, config, registry, codec, engineHooks);
+        return new EngineImpl(backend, config, registry, codec, engineHooks);
     }
 }
