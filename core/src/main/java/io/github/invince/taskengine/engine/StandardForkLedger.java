@@ -29,7 +29,7 @@ import java.util.function.Supplier;
  * Each transition: projected snapshot -> LedgerPolicy plan -> atomic apply.
  */
 final class StandardForkLedger implements ForkLedger {
-    private static final int MAX_CONFLICT_RETRIES = 8;
+    private static final int MAX_CONFLICT_RETRIES = 100;
 
     private final TaskBackendOps ops;
     private final SignalBus signals;
@@ -199,7 +199,8 @@ final class StandardForkLedger implements ForkLedger {
                 last = e;
                 if (attempt == MAX_CONFLICT_RETRIES - 1) throw e;
                 try {
-                    Thread.sleep(1L + ThreadLocalRandom.current().nextLong(1, 4L + attempt * 2L));
+                    long cap = Math.min(100L, 10L + attempt * 3L);
+                    Thread.sleep(1L + ThreadLocalRandom.current().nextLong(1, cap));
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("interrupted during conflict retry", ie);

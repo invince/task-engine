@@ -16,6 +16,7 @@ import io.github.invince.taskengine.api.Priority;
 import io.github.invince.taskengine.api.RetryableTaskException;
 import io.github.invince.taskengine.api.TaskOptions;
 import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.model.JoinState;
 import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.model.RetryPolicy;
 import io.github.invince.taskengine.model.SpawnMode;
@@ -24,8 +25,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +49,14 @@ public abstract class AbstractEngineConformanceTest {
 
     protected abstract TaskEngine newEngine(String queue, HandlerRegistry registry, int concurrency);
 
+    /** Per-test visibility override (JUnit creates a fresh instance per test). */
+    protected Duration testVisibilityTimeout;
+
+
+    protected Duration visibilityTimeout() {
+        return testVisibilityTimeout != null ? testVisibilityTimeout : Duration.ofSeconds(5);
+    }
+
     protected EngineConfig baseConfig(String queue, int concurrency) {
         return EngineConfig.builder()
                 .queue(queue)
@@ -48,7 +64,7 @@ public abstract class AbstractEngineConformanceTest {
                 .spawnMode(SpawnMode.LAZY)
                 .concurrency(concurrency)
                 .claimTimeout(Duration.ofMillis(100))
-                .visibilityTimeout(Duration.ofSeconds(5))
+                .visibilityTimeout(visibilityTimeout())
                 .joinPollInterval(Duration.ofMillis(10))
                 .build();
     }
@@ -57,6 +73,12 @@ public abstract class AbstractEngineConformanceTest {
 
     protected TaskEngine tracked(String queue, HandlerRegistry registry, int concurrency) {
         var engine = newEngine(queue, registry, concurrency);
+        created.add(engine);
+        return engine;
+    }
+
+    /** Track an externally built engine (local-only tests with custom config). */
+    protected TaskEngine trackedEngine(TaskEngine engine) {
         created.add(engine);
         return engine;
     }
@@ -260,4 +282,137 @@ public abstract class AbstractEngineConformanceTest {
         assertEquals(ref.taskId().value(), noteTags.get(0).get("outbox.sourceTaskId"));
         assertTrue(noteTags.get(0).get("outbox.entryId") != null);
     }
+
+    // ---- #5 seal vs submit race (docs/08 A2): at most one side wins, no lost task ----
+
+    @Test
+    void sealRacingSubmitNeverLosesAcceptedTask() throws Exception {
+        AtomicInteger executions = new AtomicInteger();
+        var echo = TaskType.of("tck.echo", Integer.class, Integer.class,
+                (in, ctx) -> { executions.incrementAndGet(); return in; });
+        var engine = tracked(queue("sealrace"), HandlerRegistry.of(echo), 4);
+        engine.start();
+        engine.pause();
+        var fork = engine.fork(ForkOptions.defaults("tck-sealrace"));
+        int threads = 8, perThread = 25;
+        var barrier = new CyclicBarrier(threads + 1);
+        Set<Integer> accepted = ConcurrentHashMap.newKeySet();
+        AtomicInteger rejected = new AtomicInteger();
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        for (int t = 0; t < threads; t++) {
+            int base = t * perThread;
+            pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                for (int i = 0; i < perThread; i++) {
+                    int v = base + i;
+                    try {
+                        fork.submit(echo, v);
+                        accepted.add(v);
+                    } catch (ForkClosedException e) {
+                        rejected.incrementAndGet();
+                    }
+                }
+                return null;
+            });
+        }
+        barrier.await(10, TimeUnit.SECONDS);
+        fork.seal();
+        pool.shutdown();
+        assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
+        engine.resume();
+        var joined = fork.join(Duration.ofSeconds(30));
+        // Every accepted submit executed exactly once; every other attempt was cleanly rejected.
+        assertEquals(accepted.size(), executions.get(), "accepted submits must each execute once");
+        assertEquals(accepted.size() + rejected.get(), threads * perThread);
+        assertEquals(accepted.size(), joined.results().size());
+        assertEquals(accepted, Set.copyOf(joined.results().stream().map(r -> r.value()).toList()));
+        assertEquals(0, joined.failures().size());
+    }
+
+    // ---- #30 concurrent submit/complete version-conflict churn (docs/08 A18) ----
+
+    @Test
+    void concurrentSubmitWhileWorkersCompleteNoLostOrDuplicate() throws Exception {
+        AtomicInteger executions = new AtomicInteger();
+        var dbl = TaskType.of("tck.double", Integer.class, Integer.class,
+                (n, ctx) -> { executions.incrementAndGet(); return n * 2; });
+        var engine = tracked(queue("churn"), HandlerRegistry.of(dbl), 4);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-churn"));
+        int threads = 4, perThread = 10;
+        var barrier = new CyclicBarrier(threads);
+        java.util.List<Throwable> submitErrors = new CopyOnWriteArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        for (int t = 0; t < threads; t++) {
+            int base = t * perThread;
+            pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                for (int i = 0; i < perThread; i++) {
+                    try {
+                        fork.submit(dbl, base + i);
+                    } catch (Throwable e) {
+                        submitErrors.add(e);
+                    }
+                }
+                return null;
+            });
+        }
+        pool.shutdown();
+        assertTrue(pool.awaitTermination(60, TimeUnit.SECONDS));
+        assertEquals(0, submitErrors.size(), "submit must not fail under contention: " + submitErrors);
+        fork.seal();
+        var joined = fork.join(Duration.ofSeconds(60)).requireAllSucceeded();
+        assertEquals(threads * perThread, executions.get(),
+                "executions (join state=" + joined.state() + ", results=" + joined.results().size()
+                        + ", pending=" + joined.pending() + ")");
+        assertEquals(threads * perThread, joined.results().size());
+        assertEquals(threads * perThread,
+                joined.results().stream().map(r -> r.value()).distinct().count());
+    }
+
+    // ---- #12 cancel vs running handler: terminal state first-writer-wins (docs/08 §3) ----
+
+    @Test
+    void cancelRacingRunningHandlerDiscardsLateSuccess() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger executions = new AtomicInteger();
+        var slow = TaskType.of("tck.slow", String.class, String.class, (in, ctx) -> {
+            executions.incrementAndGet();
+            started.countDown();
+            if (!release.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("test latch timeout");
+            return "late:" + in;
+        });
+        var engine = tracked(queue("cancelrace"), HandlerRegistry.of(slow), 2);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-cancelrace"));
+        var ref = fork.submit(slow, "x");
+        fork.seal();
+        assertTrue(started.await(15, TimeUnit.SECONDS), "handler must be running before cancel");
+        fork.cancel();
+        var atCancel = fork.join(Duration.ofSeconds(15));
+        assertEquals(JoinState.CANCELLED, atCancel.state());
+        assertEquals(0, atCancel.results().size());
+        release.countDown();
+        // Poll until the late completion is processed and the cancellation booked
+        // (the at-cancel snapshot above legitimately still shows the running task).
+        var joined = fork.join(Duration.ofSeconds(15));
+        long pollDeadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        while ((joined.pending() != 0 || !joined.cancelled().contains(ref.taskId()))
+                && System.nanoTime() < pollDeadline) {
+            Thread.sleep(20);
+            joined = fork.join(Duration.ofSeconds(15));
+        }
+        assertEquals(1, executions.get());
+        assertEquals(0, joined.results().size(), "late success after cancel must write no result");
+        assertEquals(0, joined.failures().size());
+        assertEquals(JoinState.CANCELLED, joined.state());
+        assertTrue(joined.cancelled().contains(ref.taskId()),
+                "running task must be booked cancelled once its late completion is processed, got " + joined);
+        assertEquals(0, joined.pending(), "pending must drop to zero after the cancellation booking");
+    }
+
+    // #16/#25 lease-reclaim fencing lives in RedisConformanceTest (two engines):
+    // a single in-process engine's renewer keeps the lease alive by design, so
+    // reclaim can only happen once the owning node's renewer stops (docs/03 §13).
 }

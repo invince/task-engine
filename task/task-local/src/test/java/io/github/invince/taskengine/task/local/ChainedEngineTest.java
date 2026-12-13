@@ -190,6 +190,66 @@ class ChainedEngineTest {
                 () -> compensations.equals(List.of("failed:boom")));
     }
 
+    // docs/12 §14: mapper throws -> chain converges per failure policy; next stage
+    // never runs; the failing stage's task is dead-lettered with its output payload.
+    // Currently failing: ChainTypes.continuationHook runs the mapper in
+    // onOutboxSuccess, whose exceptions LifecycleChain swallows (warn only), so the
+    // stage task succeeds, no continuation/DLQ/failure-edge happens and the chain
+    // silently stalls. Enable once mapper failures fail the stage task.
+    @org.junit.jupiter.api.Disabled("mapper exception swallowed by LifecycleChain; chain stalls instead of converging (docs/12 §14)")
+    @Test
+    void mapperThrowsConvergesViaFailureEdgeAndDeadLetters() throws Exception {
+        List<String> stage2Received = new CopyOnWriteArrayList<>();
+        List<String> compensations = new CopyOnWriteArrayList<>();
+        var stage2 = TaskType.of("fan.stage2", String.class, String.class,
+                (in, ctx) -> { stage2Received.add(in); return "stage2"; });
+        var compensate = TaskType.of("fan.compensate", String.class, String.class,
+                (in, ctx) -> { compensations.add(in); return "compensated"; });
+        var orderPlain = TaskType.of("fan.order", String.class, String.class,
+                (in, ctx) -> "processed:" + in);
+
+        var stage2Engine = LocalTaskEngines.local(config("fan-stage2"), HandlerRegistry.of(stage2));
+        var compEngine = LocalTaskEngines.local(config("fan-comp"), HandlerRegistry.of(compensate));
+        java.util.function.Function<Object, String> badMapper = r -> {
+            throw new IllegalStateException("mapper boom");
+        };
+        var orderStaged = Stage.decorate(orderPlain, List.of(
+                NextEdge.main(stage2Engine, stage2, badMapper),
+                NextEdge.onFailure(compEngine, compensate, err -> "failed:" + err.getMessage())));
+        var orderEngine = LocalTaskEngines.local(config("fan-order"),
+                HandlerRegistry.of(orderStaged.type()));
+        manager = EngineManager.builder()
+                .engine("fan-order", orderEngine)
+                .engine("fan-stage2", stage2Engine)
+                .engine("fan-comp", compEngine)
+                .build();
+        manager.startAll();
+
+        var chain = ChainedEngine.builder()
+                .stage(orderStaged.toStage(orderEngine))
+                .stage(new Stage<>(stage2Engine, stage2, List.of()))
+                .stage(new Stage<>(compEngine, compensate, List.of()))
+                .build();
+
+        chain.dispatch(orderPlain, "A1");
+        // Default retry policy retries the stage task first (mapper throws on every
+        // attempt); the failure edge fires only once attempts are exhausted.
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (System.nanoTime() < deadline && compensations.isEmpty()) Thread.sleep(50);
+        assertEquals(List.of("failed:mapper boom"), compensations,
+                "failure edge must compensate the mapper failure");
+        assertEquals(List.of(), stage2Received, "next stage must not run when its mapper throws");
+        long dlqDeadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (System.nanoTime() < dlqDeadline
+                && orderEngine.listDeadLetters(10).stream()
+                        .noneMatch(d -> "A1".equals(d.envelope().payload()))) {
+            Thread.sleep(50);
+        }
+        assertTrue(orderEngine.listDeadLetters(10).stream()
+                .anyMatch(d -> "A1".equals(d.envelope().payload())),
+                "failing stage task must be dead-lettered with its payload");
+    }
+
     @Test
     void expandsOneResultToManyNextTasks() throws Exception {
         List<String> items = new CopyOnWriteArrayList<>();
