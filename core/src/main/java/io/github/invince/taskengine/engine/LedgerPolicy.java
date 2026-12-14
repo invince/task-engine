@@ -136,16 +136,17 @@ final class LedgerPolicy {
         return Outcome.applied(new TransitionPlan(snap.forkId(), snap.version(), VersionGuard.SKIP, false, 0, mutations));
     }
 
-    /** Returns a plan only for not-started tasks; running tasks get a cancel marker plan. */
+    /**
+     * Books the terminal CANCELLED state for a task (queued or running).
+     * The sole caller is the worker's cooperative-cancellation path (handler
+     * observed the cancel token / threw TaskCancelledException), so the
+     * terminal booking happens here; a late completion afterwards finds the
+     * task terminal and is fenced as stale — exactly-once accounting either way.
+     */
     public Outcome planCancelTask(ForkSnapshot snap, TaskId taskId, TaskError reason) {
         TaskRecord rec = snap.task(taskId);
         if (rec == null || isTerminal(rec.state())) return Outcome.stale();
         Instant now = Instant.now();
-        if (rec.state() == TaskState.RUNNING) {
-            return Outcome.applied(new TransitionPlan(snap.forkId(), snap.version(), VersionGuard.SKIP, false, 0,
-                    List.of(new Mutation.SetTask(taskId, TaskState.RUNNING, rec.attempt(), reason, null, null,
-                            rec.owner(), rec.startedAt(), true))));
-        }
         boolean settle = snap.state() == ForkState.SEALED && snap.pending() - 1 == 0;
         return Outcome.applied(new TransitionPlan(snap.forkId(), snap.version(), VersionGuard.SKIP, false, 0, List.of(
                 new Mutation.SetTask(taskId, TaskState.CANCELLED, rec.attempt(), reason, null, now,

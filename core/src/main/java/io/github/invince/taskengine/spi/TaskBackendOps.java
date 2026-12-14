@@ -29,6 +29,18 @@ public interface TaskBackendOps extends AutoCloseable {
 
     TaskBackendCapabilities capabilities();
 
+    /**
+     * Startup configuration warnings evaluated against the engine's worker
+     * concurrency ({@code maxSlots}, -1 = unbounded). Backends whose internal
+     * resources are shared between workers, submitters and background loops
+     * (e.g. a capped connection pool) should warn when the engine's configured
+     * concurrency can starve them. Engine startup logs each warning; this
+     * method must be cheap and must not connect to the backend.
+     */
+    default List<String> startupWarnings(int maxSlots) {
+        return List.of();
+    }
+
     // --- delivery (called via TaskBroker by worker loops) ---
 
     /**

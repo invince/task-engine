@@ -119,7 +119,37 @@ public final class EngineImpl implements TaskEngine {
 
     /** Cancel a fork by id (chain cascade cancel); false when already terminal/unknown. */
     public boolean cancelFork(ForkId forkId, String reason) {
-        return ledger().cancel(forkId, TaskError.of(new IllegalStateException(reason), false));
+        boolean cancelled = ledger().cancel(forkId, TaskError.of(new IllegalStateException(reason), false));
+        signalForkCancellation(forkId);
+        return cancelled;
+    }
+
+    /** Live cancellation tokens by task, for cooperative cancel propagation. */
+    private final java.util.concurrent.ConcurrentHashMap<io.github.invince.taskengine.model.TaskId,
+            io.github.invince.taskengine.api.CancellationToken> liveTokens =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    void registerToken(io.github.invince.taskengine.model.TaskId taskId,
+                       io.github.invince.taskengine.api.CancellationToken token) {
+        liveTokens.put(taskId, token);
+    }
+
+    void unregisterToken(io.github.invince.taskengine.model.TaskId taskId,
+                         io.github.invince.taskengine.api.CancellationToken token) {
+        liveTokens.remove(taskId, token);
+    }
+
+    /**
+     * Cooperatively cancel running attempts of a fork: tokens flip and their
+     * owner threads are interrupted (docs/09 §6 — handlers observe cancel and
+     * roll back; the worker then records the terminal CANCELLED state).
+     */
+    void signalForkCancellation(ForkId forkId) {
+        io.github.invince.taskengine.model.ForkSnapshot snap = ledger().snapshot(forkId);
+        for (var taskId : snap.tasks().keySet()) {
+            var token = liveTokens.get(taskId);
+            if (token != null) token.cancel();
+        }
     }
 
     /**
@@ -256,6 +286,9 @@ public final class EngineImpl implements TaskEngine {
     @Override
     public void start() {
         if (started.compareAndSet(false, true)) {
+            for (String warning : backend.taskOps().startupWarnings(config.maxSlots())) {
+                log.warn("[{}] {}", config.queue(), warning);
+            }
             validateFingerprint();
             supervisor.start();
             startRenewer();
@@ -378,14 +411,25 @@ public final class EngineImpl implements TaskEngine {
 
     @Override
     public DrainResult drain(Duration timeout) {
-        paused.set(true);
+        // Drain window: keep (or resume) claiming so queued and delayed-retry
+        // work can actually settle within the timeout (docs/04 §1.1). Pausing
+        // first would freeze ready/delayed counts and make "drained" unreachable
+        // whenever work remains. When the window ends — drained or timed out —
+        // pause again so no new work is claimed; anything left is reclaimed via
+        // lease expiry by other nodes (docs/04 §3.2 scale-in).
+        paused.set(false);
+        supervisor.evaluateDemand();
         long deadline = System.nanoTime() + timeout.toNanos();
         BrokerStatus status = backend.broker().status();
+        boolean interrupted = false;
         while (System.nanoTime() < deadline) {
+            supervisor.evaluateDemand();
             status = backend.broker().status();
             if (status.ready() == 0 && inFlight.get() == 0 && status.delayed() == 0) break;
-            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); interrupted = true; break; }
         }
+        paused.set(true);
+        if (!interrupted) status = backend.broker().status();
         return new DrainResult(
                 status.ready(), inFlight.get(), status.delayed(), 0);
     }
@@ -428,7 +472,6 @@ public final class EngineImpl implements TaskEngine {
         }
     }
 
-    boolean isDirectPayload() { return "local-direct".equals(codec.contentType()); }
 
     /** Routed entry used by RoutedEngine (routing package): submits with a persisted route decision. */
     @SuppressWarnings("unchecked")

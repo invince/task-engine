@@ -45,7 +45,11 @@ final class LifecycleChain {
             try { h.onSuccess(ctx, result); } catch (Throwable t) { log.warn("onSuccess hook failed", t); }
         }
         for (TaskLifecycle h : combined(typeHooks)) {
-            try { h.onOutboxSuccess(ctx, result); } catch (Throwable t) { log.warn("onOutboxSuccess hook failed", t); }
+            // NOT isolated: outbox entries are part of the atomic terminal plan.
+            // A throwing onOutboxSuccess (e.g. a chain mapper) must fail the task
+            // so it retries/dead-letters instead of silently losing the continuation
+            // (docs/12 §14). Propagation happens before onSucceed is applied.
+            h.onOutboxSuccess(ctx, result);
         }
     }
 

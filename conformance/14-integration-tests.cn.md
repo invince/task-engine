@@ -1,78 +1,161 @@
-# 14 - 测试清单（已测 feature 盘点）
+# 14 - 集成测试清单（spec → 覆盖）
 
-> 记录仓库当前所有自动化测试覆盖的 feature 与后端，作为回归对照表。
-> 测试顺序定案见 `04` §1（实现+单测 → demo 验证 → Testcontainers → conformance 收尾）。
+> 按 spec 文档（`01`–`13`，不含 JDBC 草案 `11`）逐项列出集成层测试点并标注覆盖状态。状态：✅ 已覆盖 · 🟡 部分 · ❌ 未做 · 🚫 阻塞/不在 v2.0。单测仅在附录盘点，本文聚焦集成/契约/混沌点。
 
 ## 运行方式
 
 ```bash
-mvn test                                   # 全 reactor（core/local/redis/k8s/codec/starter/demo）
-mvn -pl task/task-redis -am test           # 只跑 Redis 集成（需要本机 Docker）
-mvn -pl conformance -am test -Dtest=FeatureIntegrationTest
+mvn test                                                  # 整 reactor（Redis/K8s 模块需要 Docker）
+mvn -pl conformance -am test -Dtest=LocalConformanceTest  # 只跑 local TCK
+mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcontainers，redis:7-alpine，端口 16379）
+mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-- Redis 相关测试用 Testcontainers 拉 `redis:7-alpine`，固定映射端口 `16379`，Ryuk 已禁用（本机 Docker 端口分配不稳定），容器由测试类自己启停；
-- 其余模块测试无外部依赖（K8s 后端用 fake JobApi，不连真集群）。
+总计（2026-12）：**`src/test` 下声明 245 个测试方法**，另有 **24 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
-## Feature 集成矩阵（同一套场景 × 两后端）
+## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
-用例类：`conformance` 模块的 `FeatureIntegrationTest`，参数化枚举 `Backend { LOCAL, REDIS }`。
-每个场景在两个后端各跑一遍，断言完全相同——这是当前替代 TCK 的跨后端一致性验证。
+未注明的均在 `AbstractEngineConformanceTest` 中实现（双后端）。
 
-| # | Feature 场景 | 断言要点 | LOCAL | REDIS |
+| # | 测试点 | Spec | 状态 | 位置 |
 |---|---|---|---|---|
-| IT-01 | submit → join 全成功 | 结果按提交顺序、×2 结果正确 | ✓ | ✓ |
-| IT-02 | 可重试失败后成功（retry） | attempts=2、第二次结果正确（Redis 走延迟提升） | ✓ | ✓ |
-| IT-03 | fatal 失败进 DLQ | failures=1、broker 状态 deadLetters ≥ 1 | ✓ | ✓ |
-| IT-04 | 暂停时 cancel 整 fork | state=CANCELLED、handler 从未执行 | ✓ | ✓ |
-| IT-05 | 优先级 claim 顺序（低先提交、高后提交，单槽位串行化在 LocalBehaviorTest 严格断言序；本矩阵只断言均完成） | 两条均完成 | ✓ | ✓ |
-| IT-06 | RoutedEngine 跨后端路由：大输入路由到 Redis 引擎、小输入回落本地引擎；RouteDecision 落账 Redis（`RoutedIntegrationTest`，不属于 5×2 矩阵） | call 命中正确目标；账本记录含 ruleId/targetQueue | ✓（回落） | ✓（路由目标） |
+| C1 | 空 fork seal 后立即 DONE | 08 A2/I5 | ✅ | TCK seal/join |
+| C2 | 单任务/批量 submit-join，结果按 sequence 排序 | 04、08 I4 | ✅ | TCK `submitJoinReturnsResultsInSubmitOrder` |
+| C3 | 多 waiter 并发 join，结果一致、无丢唤醒 | 08 A15/I7 | ✅ local · 🟡 redis | `LocalConformanceTest#multipleWaitersGetConsistentResults`（待提升 TCK） |
+| C4 | 重复 join 结果不变 | 01 §7 | ✅ | fencing 重 join、drain 测试 |
+| C5 | 超时后再次 join 拿到最终结果 | 04 | ✅ local | `joinAfterTimeoutReturnsFinalResults` |
+| C6 | seal 与 submit 竞态：至多一方赢、已接受任务不丢 | 08 A2 | ✅ | TCK `sealRacingSubmitNeverLosesAcceptedTask` |
+| C7 | submit 后立即 join 不提前 settle（pending 先于可见） | 08 A1/I6 | ✅ | C6 + churn C15 |
+| C8 | ResultMode NONE/AGGREGATE/PER_TASK 与 taskId 对应 | 04 | ✅ local · 🟡 redis | `LocalBehaviorTest`（NONE）、`aggregateAndPerTaskResultModes` |
+| C9 | 可重试失败重试至成功；延迟副本提升（Redis zset→stream） | 08 A5/A11/A12 | ✅ | TCK `retryThenSuccess`、`RedisEngineTest#retryDelayPromotionOverRedis` |
+| C10 | 重试耗尽进 DLQ | 04 | ✅ | TCK `retryExhaustionDeadLettersAfterMaxAttempts` |
+| C11 | fatal 失败进 DLQ 且门面可读 | 08 A13 | ✅ | TCK、`DLQReadTest`、`DLQRedisTest` |
+| C12 | WAIT_ALL 收齐失败；FAIL_FAST 慢任务在途即返回 | 04 | ✅ local | `LocalBehaviorTest` |
+| C13 | cancel 排队中任务：handler 从不执行 | 04 | ✅ | TCK `cancelBeforeStartNeverExecutes` |
+| C14 | cancel 与运行中 handler 竞态：迟到成功丢弃、只记一次终态 | 08 §3/I3 | ✅ | TCK `cancelRacingRunningHandlerDiscardsLateSuccess` |
+| C15 | 并发 submit 与 worker 完成 churn：不丢不重、冲突不外抛 | 08 A18 | ✅ | TCK `concurrentSubmitWhileWorkersCompleteNoLostOrDuplicate` |
+| C16 | 父子 link：父在子完成后 settle、子败策略、递归 cancel | 04、08 A9/A10 | 🚫 | 结构化 link 延后（`01` §3.6，`Fork.link` 未支持） |
+| C17 | pause 不再 claim；resume 后队列完成 | 04 | ✅ | TCK `pauseStopsClaimingAndResumeCompletesWork` |
+| C18 | drain 清空 queued+延迟重试+在途，之后停止 claim | 04 §1.1/§3.2 | ✅ | TCK `drainCompletes…`、`drainWaitsForInFlightToSettle` |
+| C19 | graceful stop / awaitQuiescence；forced abort stop | 04 | ✅ | TCK graceful + chaos 重启用例 |
+| C20 | fencing：lease 被他人回收、旧 attempt 迟到结果被丢弃且只计数一次 | 04、08 I3/A3、03 §13 | ✅ | TCK `reclaimedLeaseStaleResultIsFencedOut`（注：用 `LocalFaults.pauseRenewal` 暂停续租时回收在 visibility 尺度 ~1s 触发；进程内 renewer 不停则 lease 一直续活） |
+| C21 | poison：未知 typeId 提交拒 / 消费进 DLQ | 04 | ✅ | TCK `unknownTypeRejectedAtSubmit` |
+| C22 | poison：坏 payload 不阻塞队列 | 04/08 I10 | ✅ redis | `RedisConformanceTest#corruptPayloadDeadLetteredAndQueueNotBlocked` |
+| C23 | poison：超大 payload 提交拒；超大 result 在 ack 前 fatal 进 DLQ | 08 §5.3、04 §3.5 | ✅ local | `oversizedPayload…`、`oversizedResult…`（local 经 `LocalCodec.encode` 估算长度） |
+| C24 | registry 指纹不一致启动失败；元信息单调写 | 01 §5.4 | ✅ | fingerprint 相关用例 |
+| C25 | retention 过期后 join 返回 EXPIRED、结果不提前删 | 08 A16 | ✅ | local + redis 双后端（Redis 经 `:expired` tombstone） |
+| C26 | 同幂等键重提交只执行一次 | 08 §5.1 | ✅ | TCK `idempotentSubmitDedupesExecution` |
+| C27 | maxTasks 拒绝溢出；过期 deadline 不执行 | 08 A1、01 §3.9 | ✅ | TCK 对应用例 |
+| C28 | 优先级 claim 序 | 01 §3.9 | ✅ | TCK + `LocalBehaviorTest` 严格序断言 |
 
-配套的简易 demo 验收在 `LocalDemoTest`（数字 ×2 求和输出），不属于本矩阵。
+## 2. 原子性与不变量（集成可见子集）— `docs/08` §1–§3
 
-## 已有测试盘点（按模块）
-
-| 模块 | 测试类 | 数量 | 覆盖内容 |
+| # | 点 | 状态 | 证据 |
 |---|---|---|---|
-| core | `LedgerPolicyTest` | 8 | submit 分配序号、sealed 拒绝、SKIP 判定、成功 settle、重试状态与延迟副本、失败写 DLQ、空 fork seal |
-| core | `RetryPolicyTest` | 5 | 指数退避与封顶、attempt 边界、none/fixed、参数校验 |
-| core | `EngineConfigTest` | 5 | 默认值、concurrency 别名、EAGER 组合校验、queue 必填 |
-| core | `HandlerRegistryTest` | 4 | 重复 typeId 拒绝、未知类型、指纹稳定性（注册序无关）与敏感性（schema/codec/集合） |
-| core | `LifecycleChainTest` | 3 | 钩子顺序（engine 先行 / afterExecute 反向卸载）、终态钩子失败隔离、beforeExecute 失败透传 |
-| task-local | `LocalEngineTest` | 6 | 顺序结果、重试成功、fatal 进 failures、幂等重提交不重复执行、call 单结果、暂停下 cancel 不执行 |
-| task-local | `LocalBehaviorTest` | 11 | 空 fork、seal 后提交被拒、未知类型拒绝、maxTasks 拒绝、NONE 模式、优先级领取序、FAIL_FAST 快返而慢任务在途、WAIT_ALL 收双失败、deadline 过期不执行、retention 到期 EXPIRED、双 engine 指纹冲突启动失败 |
-| task-local | `WorkerPullBehaviorTest` | 4 | EAGER 预拉、LAZY PERMANENT 按需拉且闲置复用、LAZY ONESHOT 一任务一槽位退出、显式 requestWorker bootstrap |
-| task-local | `RoutedEngineTest` | 6 | 路由规则命中、fallback、explain 不提交、决策落账（目标后端 TaskRecord）、重复 ruleId 拒绝、谓词异常中断提交 |
-| task-local | `DLQReadTest` | 1 | 死信经后端 SPI 与引擎门面可读（envelope/error/deadAt、limit 语义） |
-| task-local | `OutboxTest` | 5 | handler enqueue 投递通知任务、onSuccess/onFailure 钩子 enqueue、重试尝试条目丢弃（终态恰一次） |
-| task-local | `ChainedEngineTest` | 13 | 三引擎三段链经 outbox 续链钩子端到端（order→notify→audit，每跳 payload 映射）、重复 stage 与未知 type 拒绝 |
-| worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn 按幂等键去重、stop 中断后列表排空（含 list/stats 映射） |
-| task-redis | `RedisEngineTest` | 4 | submit/join（Streams+Lua）、重试延迟提升（ZSET+HASH→stream）、投影快照只取目标 task、指纹单调写入规则 |
-| task-redis | `DLQRedisTest` | 1 | 死信可从 DLQ stream 读取（XRANGE 解码 envelope/error/deadAt） |
-| task-redis | `OutboxRedisTest` | 1 | outbox 条目经 Lua RPUSH 与 succeed plan 一起落账、relay 投递通知任务、mark-sent 后 pending 排空 |
-| codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record 往返、坏字节解码失败 |
-| worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker 幂等 spawn 与构建形状、按 handle 精确 stop、list/stats 状态映射（fake JobApi） |
-| worker-k8s | `K8sRealClusterSmokeTest` | 1 | 真集群冒烟（环境变量门控 TASKENGINE_K8S_SMOKE=true）：对真实 API server 的 spawn/list/stats/stop，使用一次性命名空间 |
-| spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | 上下文装配出 EngineManager bean、orders engine 建成且 call 通 |
-| spring-boot-starter | `ActuatorObservabilityTest` | 3 | 健康指示器 UP 与分引擎明细、提交/完成计数器、失败后死信计数器与 DLQ gauge |
-| admin | `TaskEngineAdminEndpointTest` | 3 | 只读端点视图（engines/deadLetters/fork）与自动配置注册 |
-| conformance | `LocalConformanceTest` / `RedisConformanceTest` | 24 | TCK 抽象契约套件（16 场景 × 2 后端）：submit/join 顺序、重试、DLQ 读取、启动前取消、密封、未知类型、maxTasks、优先级 claim、deadline、幂等、call、outbox 跨引擎投递、seal/submit 竞态、并发 submit/complete churn、cancel 与运行中 handler 竞态、lease reclaim fencing |
-| conformance | `LocalRestartChaosTest` / `RedisRestartChaosTest` | 2 | 混沌：local 在飞任务被 abort 后引擎重启重投递；Redis 容器重启（AOF 回放）后队列存活 |
-| demo | `LocalDemoTest` | 1 | 极简 demo 端到端输出断言（输入求和） |
-| conformance | `FeatureIntegrationTest` / `RoutedIntegrationTest` | 5 + 3 | 自 demo 模块迁入：跨后端 feature 矩阵（IT-01..IT-05 参数化 ×2）与 RoutedEngine 路由/决策落账（IT-06） |
-| conformance | `LocalConformanceTest`（local 专属新增） | 6 | 多 waiter join 一致、超时后重 join、AGGREGATE/PER_TASK 模式、pause/resume、drain 等待在途任务、hook 抛异常隔离 |
-| demo | `OutboxDemoTest` | 1 | Outbox demo 端到端 |
-| demo | `DemoAppsExtraTest` | 4 | demo 入口：runDemo 输出/求和、outbox demo 运行、三个 demo app 的 main 存在性 |
-| demo | `ChainDemoTest` | 4 | 极简链式 demo：1:1 单续、单引擎 1:N 展开、多引擎主链+通知扇出（数字流水线，sum 校验） |
+| A1 | submit：pending++ 与入队原子（无先可见后计数窗口） | ✅ | C6/C7/C15 |
+| A2 | seal 与 submit 互斥；空 fork 直接 DONE | ✅ | C6 |
+| A3/A4 | onStart 是执行唯一入口；onSucceed 结果+计数原子 | ✅ | C20、C14 |
+| A5/A11/A12 | retry：延迟副本先落、pending 不减、提升恰一次 | 🟡 | C9（Redis 提升已验；恰一次未直接断言） |
+| A6/A13 | onFail 与 DLQ 同 apply（无终态无 DLQ 窗口） | ✅ | C11 双后端 |
+| A7/A8 | 单任务 cancel；整 fork cancel | ✅ / 🚫 递归部分 | C13/C14；递归部分阻塞于 C16 |
+| A15 | join 先订阅后读快照（不丢唤醒） | 🟡 | C3 local |
+| A16 | retention 清理与 join 读不交错出半过期结果 | 🟡 | C25 local |
+| A17 | hook 在终态后、ack 前；失败隔离 | ✅ | hook 隔离集成 + `LifecycleChainTest` 单测 |
+| A18 | version 冲突内部消化：整 plan 重试、不外抛 | ✅ | C15 双后端（重试预算已提至 100 次退避） |
+| I1–I10 | 全局不变量 | ✅ 多数 | C1–C28 逐点断言；跨队列原子性明确不承诺（文档非保证项） |
 
-总计 `src/test` 下声明 218 个测试方法（另有 16 个抽象 TCK 场景在两后端各跑一遍；`FeatureIntegrationTest` 的 5 场景参数化 ×2 后端 = 10 次执行）。
+## 3. 混沌 / 故障注入 — `docs/04` §1.2、`docs/03` §13、`docs/08` §3
 
-## 已知未覆盖（待补，按计划顺序）
+| # | 场景 | 预期 | 状态 |
+|---|---|---|---|
+| F1 | onSucceed 落账后、ack 前崩溃 → 重投递 | onStart 见终态直接 ack，不重复计数 | ✅ `LocalFaultsTest#crashAfterExecuteRedeliveryDoesNotDoubleCount`（LocalFaults.crashAfterExecute）+ `LocalRestartChaosTest` |
+| F2 | 延迟副本落盘后、ack 前崩溃 | 至多多执行一次、结果只记一次 | ✅ `LocalFaultsTest#crashAfterDelayedCopyWrittenExecutesAtMostOnceMore` |
+| F3 | worker 长 GC/pause → lease 被回收 | 原结果被 fencing 丢弃 | ✅ C20（阻塞 handler + lease 过期模拟） |
+| F4 | Redis 重启（AOF） | 队列存活、fork 不丢 | ✅ `RedisRestartChaosTest` |
+| F5 | Redis failover / 网络分区 / 慢客户端 | 客户端重试、at-least-once、最终 settle | 🟡 CLIENT PAUSE 模拟分区已测；真 failover/Toxiproxy 待补 |
+| F6 | 本地故障钩子 `LocalFaults.crashAfterExecute/dropNextAck/pauseRenewal/failLedgerWriteOnce` | 每钩子断言：不丢 fork、不重记账、最终 settle | ✅ 已在 `task-local` 实现（`LocalFaults`），由 `LocalFaultsTest` 覆盖（含 ledger 写失败原子重试） |
+| F7 | 时钟偏移 | 只影响 deadline 偏差，不影响顺序/恰一次 | ❌ |
+| F8 | 并发 submit/complete 版本冲突风暴 | 一胜一重试、无部分写入 | ✅ C15 |
+| F9 | local JVM 崩溃全丢 | 文档定位，非 bug | ✅ 已文档化（`02` §6） |
 
-- **Conformance/TCK**：已落地（上方抽象套件 16 场景 × 双后端 + 两例混沌 + 6 例 local 专属）；故障注入深度（哨兵切换时序、脑裂）仍待补；
-- **K8s 真集群**：spawn/list/stop 只用 fake 验证了构建与映射，未连真 API server；
-- **混沌窗口**：Redis 主从切换、网络分区、worker kill -9 后的 reclaim 时序（`08` 验收清单 §6）；
-- **性能基线**：吞吐与 join 延迟（`13` §9 的压测门槛，含 guard 策略验证）；
-- 下一版 feature 对应的新测试随 feature 本身排期（路由、outbox、DLQ 的 consume/replay、PER_TASK 信号等）。
+## 4. 链路/流水线验收 — `docs/12` §14（core chain；`pipeline` 模块本身仍是骨架）
 
-> 注（2026-12）：原位于 `demo` 模块的集成测试（`FeatureIntegrationTest`、`RoutedIntegrationTest`）已迁入 `conformance`；本文档亦自 `docs/14-integration-tests.cn.md` 迁至 `conformance/`。
+| # | 场景 | 状态 |
+|---|---|---|
+| P1 | 单链全程贯通、根 fork 恰 settle 一次 | ✅ `ChainedEngineTest`（三引擎三段） |
+| P2 | handler 在 apply 后崩溃、ack 前 → 下级不被重复派发 | ✅ `ChainedEngineTest#crashAfterApplyBeforeAckDoesNotRedispatchNextStage` |
+| P3 | mapper 抛异常 → 按失败策略收敛、当前 stage 进 DLQ | ✅ 已修复（mapper 失败=fatal stage 失败，经 onOutboxSuccess 透传；`mapperThrowsConvergesViaFailureEdgeAndDeadLetters`） |
+| P4 | fan-out 0/1/n | ✅（空展开、单续、1:N） |
+| P5 | 超 `maxFanOut` | ✅ `fanOutExceedingMaxFanOutFailsAsMapperFailureWithoutPartialDispatch` |
+| P6 | 整链超时；root cancel（含运行中） | ✅ `wholeChainJoinTimeoutReportsPartialStageTrail`、`rootCancelWhileDownstreamRunningStopsNextStage` |
+| P7 | stage 内重试不重复推进游标；旧 attempt 迟到成功被 fencing | ✅ 对应两用例均已落地 |
+| P8 | 集成 builder 与 prebuilt Stage 两种建法结果一致 | ✅ `integratedAndPrebuiltBuildersProduceIdenticalResults` |
+| P9 | 跨服务模式同 `TransitionEvent` 重投递只执行一次 | 🚫 二期（pipeline 模块骨架） |
+
+## 5. 生命周期、发件箱、补偿 — `docs/09`、`docs/10`
+
+| # | 点 | 状态 |
+|---|---|---|
+| L1 | hook 顺序（engine→type、afterExecute 反向）、beforeExecute 失败使任务失败 | ✅ `LifecycleChainTest`（单测） |
+| L2 | 终态通知 hook 失败隔离 | ✅ `LifecycleChainTest`、hook 隔离集成测试 |
+| L3 | outbox 与终态同 plan 原子；重试尝试条目丢弃、终态恰一次 | ✅ `OutboxTest`、TCK outbox |
+| L4 | 终败时补偿任务派发（`onOutboxFailure` 与 onFail 同 plan） | ✅ `compensationDispatchedOnFinalFailureExactlyOnce` |
+| L5 | 补偿重复投递幂等（业务状态检查 + 原 taskId 键） | ✅ `compensationIdempotentUnderDuplicateDelivery` |
+| L6 | 补偿本身失败进 DLQ、不无限递归 | ✅ `compensationFailureDeadLettersWithoutRecursion` |
+| L7 | cancel 时回滚（`09` §6） | ✅ `cancellationTriggersIdempotentRollback` |
+| L8 | 父任务 catch 后整单补偿（`09` §7） | ✅ `parentBatchFailureDispatchesIdempotentCompensation` |
+| L9 | `withCompensation` 原子 API（`09` §5.2） | 🚫 设计待定 |
+
+## 6. 路由、worker 与平台
+
+| # | 点 | 状态 |
+|---|---|---|
+| R1 | RoutedEngine：规则命中、fallback、explain 不提交、决策落账（Redis）、重复 ruleId 拒绝、谓词异常中断提交 | ✅ IT-06 + core/task-local `RoutedEngineTest` |
+| R2 | worker 拉起模式：EAGER 预拉、LAZY PERMANENT 复用、LAZY ONESHOT 一任务一槽退出、显式 `requestWorker` | ✅ `WorkerPullBehaviorTest` |
+| R3 | Spring Boot 自动装配出 manager/engine 且 call 通 | ✅ `TaskEngineAutoConfigurationTest` |
+| R4 | Actuator 健康/指标（提交/完成/重试/DLQ 计数与 gauge） | ✅ `ActuatorObservabilityTest`、`TaskEnginePropertiesAndMetricsTest` |
+| R5 | Admin 只读端点视图 + 有/无 manager 自动配置 | ✅ `TaskEngineAdminEndpointTest`、`…ExtraTest` |
+| R6 | actuator 真实 HTTP 端到端暴露 | 🟡 端点逻辑已测，未起真实 Web 服务 |
+| R7 | Codec：JSON/CBOR 往返、unicode/嵌套/边界值、畸形/错类型解码 | ✅ `JacksonCodecTest`、`JacksonCodecEdgeCasesTest` |
+| R8 | K8s 后端 fake JobApi（spawn 形状、精确 stop、list/stats） | ✅ `K8sWorkerBackendOpsTest`、`K8sConfigAndOpsExtraTest` |
+| R9 | 真实 K8s 集群 spawn/list/stop | 🟡 `K8sRealClusterSmokeTest`（环境门控，默认跳过） |
+
+## 7. 性能基线 — `docs/04` §1.3、`docs/13` §9
+
+| # | 点 | 状态 |
+|---|---|---|
+| B1 | 基准 harness（吞吐 vs 并发、1k/10k fork） | ✅ `EngineBenchmark`（手动 main；CI 仅冒烟） |
+| B2 | 大 fork 完成性 | 🟡 local 20k 已测（`largeForkCompletesAtScale`）；100k 仍仅 benchmark |
+| B3 | Redis 每任务 round trip 数（claim+start+finish+ack 目标） | ❌ 未断言 |
+| B4 | payload 大小对吞吐影响；join 唤醒延迟（pub/sub vs poll） | ❌ |
+| B5 | 回归门槛（SI 含 `13` §9 记录的 Redis 并发≥4 join 退化） | ❌ |
+
+## 8. 阻塞 / 不在 v2.0
+
+| 项 | 原因 |
+|---|---|
+| JDBC 适配测试套件 | `docs/11` 为草案，无实现 |
+| `pipeline` 模块本身行为（core chain 之外） | 仅骨架包 |
+| 结构化子 fork `link`（C16） | 扩展延后（`01` §3.6） |
+| PER_TASK 订阅侧（`submitTracked`） | 延后（抛 `UnsupportedOperationException`） |
+| DLQ replay/discard 操作 | 下一版（`04` §3.4） |
+| `withCompensation` 原子 API（L9） | 待定决策（`09` §5.2/§10） |
+| 跨服务流水线模式（P9） | 二期（`12` §10） |
+
+## 附录：按模块盘点（`src/test` 声明数）
+
+| 模块 | 测试类（数量） |
+|---|---|
+| core (76) | `LedgerPolicyTest` 8 · `LedgerPolicyEdgeTest` 8 · `RetryPolicyTest` 5 · `EngineConfigTest` 5 · `HandlerRegistryTest` 4 · `LifecycleChainTest` 3 · `ModelValuesTest` 8 · `ApiValuesTest` 11 · `RoutedEngineTest` 10 · `ChainValidationTest` 7 · `SpiHelpersTest` 7 |
+| task-local (72) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
+| task-redis (15) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
+| worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
+| worker-k8s (10) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sRealClusterSmokeTest` 1（门控） |
+| codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
+| spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
+| admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
+| conformance (declared 19 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest`/`WorkerReconcileIntegrationTest` (in-progress additions by parallel work) |
+| demo (10) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
+| pipeline (1) | `PackageSmokeTest` 1 |
+
+> 沿革：feature 矩阵/混沌/链式测试 2026-12 前位于 `demo`，现已随本文档迁入 `conformance`。

@@ -36,6 +36,7 @@ final class TaskContextImpl implements TaskContext {
         this.startedAt = Instant.now();
         this.tags = new HashMap<>(delivery.envelope().tags());
         token.bindOwner(Thread.currentThread());
+        engine.registerToken(taskId(), token);
     }
 
     @Override public TaskId taskId() { return delivery.envelope().taskId(); }
@@ -82,5 +83,8 @@ final class TaskContextImpl implements TaskContext {
 
     CancellationToken token() { return token; }
 
-    void unbind() { token.clearOwner(); }
+    void unbind() {
+        token.clearOwner();
+        engine.unregisterToken(taskId(), token);
+    }
 }

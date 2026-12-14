@@ -22,6 +22,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -47,12 +48,17 @@ class ChainedEngineTest {
     }
 
     private EngineConfig config(String queue) {
+        return config(queue, Duration.ofSeconds(30));
+    }
+
+    private EngineConfig config(String queue, Duration visibility) {
         return EngineConfig.builder()
                 .queue(queue)
                 .spawnMode(SpawnMode.LAZY)
                 .concurrency(2)
                 .outboxPollInterval(Duration.ofMillis(20))
                 .claimTimeout(Duration.ofMillis(100))
+                .visibilityTimeout(visibility)
                 .joinPollInterval(Duration.ofMillis(10))
                 .build();
     }
@@ -91,6 +97,172 @@ class ChainedEngineTest {
         awaitTrue("audit stage received chain output",
                 () -> auditReceived.equals(List.of("noted:stage2:processed:A1")));
         assertEquals(List.of("noted:stage2:processed:A1"), auditReceived);
+    }
+
+    // docs/12 §14 (P7): a stage-internal retry must not re-advance the cursor —
+    // the next stage is dispatched exactly once, on the terminal attempt only.
+    @Test
+    void stageRetryDoesNotDuplicateNextStageDispatch() throws Exception {
+        List<String> stage3Received = new CopyOnWriteArrayList<>();
+        AtomicInteger stage2Attempts = new AtomicInteger();
+        var s1 = TaskType.of("cr.s1", String.class, String.class, (in, ctx) -> "one:" + in);
+        var s2 = TaskType.of("cr.s2", String.class, String.class, (in, ctx) -> {
+            if (stage2Attempts.incrementAndGet() == 1) {
+                throw new io.github.invince.taskengine.api.RetryableTaskException("flaky stage2");
+            }
+            return "two:" + in;
+        }).withRetry(io.github.invince.taskengine.model.RetryPolicy.fixed(3, Duration.ofMillis(30)));
+        var s3 = TaskType.of("cr.s3", String.class, String.class,
+                (in, ctx) -> { stage3Received.add(in); return "three:" + in; });
+        var chain = ChainedEngine.builder()
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("cr-s1"), s1)
+                .stage(config("cr-s2"), s2, r -> r)
+                .stage(config("cr-s3"), s3, r -> r)
+                .build();
+        ownedChain = chain;
+        chain.start();
+        chain.dispatch(s1, "x");
+        awaitTrue("stage3 received once after stage2 retry",
+                () -> stage3Received.equals(List.of("two:one:x")));
+        Thread.sleep(400);
+        assertEquals(2, stage2Attempts.get());
+        assertEquals(List.of("two:one:x"), stage3Received,
+                "retried stage must advance the chain exactly once");
+    }
+
+    // docs/12 §14 (P7 fencing): stage2 succeeds but its ack is lost
+    // (crashAfterExecute); redelivery must be fenced by onStart and must not
+    // dispatch stage3 a second time.
+    @Test
+    void stageLateSuccessAfterCrashAckLossIsFenced() throws Exception {
+        List<String> stage3Received = new CopyOnWriteArrayList<>();
+        AtomicInteger stage2Attempts = new AtomicInteger();
+        var s1 = TaskType.of("crf.s1", String.class, String.class, (in, ctx) -> "one:" + in);
+        var s2 = TaskType.of("crf.s2", String.class, String.class, (in, ctx) -> {
+            if (stage2Attempts.incrementAndGet() == 1) {
+                LocalFaults.crashAfterExecute();
+                LocalFaults.pauseRenewal();
+            }
+            return "two:" + in;
+        });
+        var s3 = TaskType.of("crf.s3", String.class, String.class,
+                (in, ctx) -> { stage3Received.add(in); return "three:" + in; });
+        var chain = ChainedEngine.builder()
+                .engineFactory((cfg, reg) -> LocalTaskEngines.local(
+                        cfg.queue().equals("crf-s2")
+                                ? EngineConfig.builder().queue(cfg.queue()).role(cfg.role())
+                                        .spawnMode(cfg.spawnMode()).concurrency(2)
+                                        .claimTimeout(Duration.ofMillis(100))
+                                        .visibilityTimeout(Duration.ofMillis(600))
+                                        .joinPollInterval(Duration.ofMillis(10))
+                                        .outboxPollInterval(Duration.ofMillis(20)).build()
+                                : cfg, reg))
+                .stage(config("crf-s1"), s1)
+                .stage(config("crf-s2"), s2, r -> r)
+                .stage(config("crf-s3"), s3, r -> r)
+                .build();
+        ownedChain = chain;
+        chain.start();
+        try {
+            chain.dispatch(s1, "x");
+            awaitTrue("stage3 received once",
+                    () -> stage3Received.equals(List.of("two:one:x")));
+            Thread.sleep(1500); // lease expiry + redelivery + fencing window
+            assertEquals(List.of("two:one:x"), stage3Received,
+                    "fenced stale attempt must not re-dispatch stage3");
+            assertEquals(1, stage2Attempts.get(),
+                    "redelivered stage2 task must be fenced by onStart, not re-executed");
+        } finally {
+            LocalFaults.reset();
+        }
+    }
+
+    // docs/12 §14 (P8): the same chain built via the integrated builder
+    // (stage(config,type,fromPrevious)) and via pre-built Stage.decorate
+    // produces identical stage outputs.
+    @Test
+    void integratedAndPrebuiltBuildersProduceIdenticalResults() throws Exception {
+        // (a) integrated builder
+        List<String> integratedOut = new CopyOnWriteArrayList<>();
+        var ia = TaskType.of("eq.a", String.class, String.class, (in, ctx) -> "A:" + in);
+        var ib = TaskType.of("eq.b", String.class, String.class,
+                (in, ctx) -> { integratedOut.add(in); return "B:" + in; });
+        var integrated = ChainedEngine.builder()
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("eq-ia"), ia)
+                .stage(config("eq-ib"), ib, r -> "m:" + r)
+                .build();
+        integrated.start();
+        integrated.dispatch(ia, "x");
+        awaitTrue("integrated chain delivered", () -> !integratedOut.isEmpty());
+        integrated.close();
+
+        // (b) pre-built Stage.decorate path
+        List<String> prebuiltOut = new CopyOnWriteArrayList<>();
+        var pa = TaskType.of("eq.a", String.class, String.class, (in, ctx) -> "A:" + in);
+        var pb = TaskType.of("eq.b", String.class, String.class,
+                (in, ctx) -> { prebuiltOut.add(in); return "B:" + in; });
+        var bEngine = LocalTaskEngines.local(config("eq-pb"), HandlerRegistry.of(pb));
+        var aStaged = Stage.decorate(pa, NextEdge.main(bEngine, pb, r -> "m:" + r));
+        var aEngine = LocalTaskEngines.local(config("eq-pa"), HandlerRegistry.of(aStaged.type()));
+        manager = EngineManager.builder()
+                .engine("eq-pa", aEngine).engine("eq-pb", bEngine).build();
+        manager.startAll();
+        var prebuilt = ChainedEngine.builder()
+                .stage(aStaged.toStage(aEngine))
+                .stage(new Stage<>(bEngine, pb, List.of()))
+                .build();
+        prebuilt.dispatch(pa, "x");
+        awaitTrue("prebuilt chain delivered", () -> !prebuiltOut.isEmpty());
+        assertEquals(integratedOut, prebuiltOut,
+                "both builders must deliver identical mapped payloads to the final stage");
+    }
+
+    // docs/12 §14: handler crashes after apply, before ack -> the continuation
+    // entry is already in the terminal plan (outbox), redelivery is fenced by
+    // onStart SKIP_TERMINAL, and the next stage is dispatched exactly once.
+    @Test
+    void crashAfterApplyBeforeAckDoesNotRedispatchNextStage() throws Exception {
+        List<String> stage2Received = new CopyOnWriteArrayList<>();
+        AtomicInteger stage1Executions = new AtomicInteger();
+        var stage2 = TaskType.of("fan.stage2", String.class, String.class,
+                (in, ctx) -> { stage2Received.add(in); return "stage2"; });
+        var stage1 = TaskType.of("fan.order", String.class, String.class, (in, ctx) -> {
+            stage1Executions.incrementAndGet();
+            LocalFaults.crashAfterExecute();
+            LocalFaults.pauseRenewal();
+            return "processed:" + in;
+        });
+        var stage2Engine = LocalTaskEngines.local(config("fan-stage2"), HandlerRegistry.of(stage2));
+        var orderStaged = Stage.decorate(stage1,
+                NextEdge.main(stage2Engine, stage2, r -> "stage2:" + r));
+        // Short visibility so the un-acked delivery is redelivered (and fenced)
+        // well within the assertion window.
+        var orderEngine = LocalTaskEngines.local(
+                config("fan-order", Duration.ofMillis(600)), HandlerRegistry.of(orderStaged.type()));
+        manager = EngineManager.builder()
+                .engine("fan-order", orderEngine)
+                .engine("fan-stage2", stage2Engine)
+                .build();
+        manager.startAll();
+        try {
+            var chain = ChainedEngine.builder()
+                    .stage(orderStaged.toStage(orderEngine))
+                    .stage(new Stage<>(stage2Engine, stage2, List.of()))
+                    .build();
+            chain.dispatch(stage1, "A1");
+            awaitTrue("stage2 received exactly the mapped payload",
+                    () -> stage2Received.equals(List.of("stage2:processed:A1")));
+            // Give any (buggy) redispatch a chance to appear, then re-check.
+            Thread.sleep(1500);
+            assertEquals(List.of("stage2:processed:A1"), stage2Received,
+                    "next stage must be dispatched exactly once despite crash-before-ack");
+            assertEquals(1, stage1Executions.get(),
+                    "redelivered stage1 task must be fenced by onStart, not re-executed");
+        } finally {
+            LocalFaults.reset();
+        }
     }
 
     @Test
@@ -192,11 +364,8 @@ class ChainedEngineTest {
 
     // docs/12 §14: mapper throws -> chain converges per failure policy; next stage
     // never runs; the failing stage's task is dead-lettered with its output payload.
-    // Currently failing: ChainTypes.continuationHook runs the mapper in
-    // onOutboxSuccess, whose exceptions LifecycleChain swallows (warn only), so the
-    // stage task succeeds, no continuation/DLQ/failure-edge happens and the chain
-    // silently stalls. Enable once mapper failures fail the stage task.
-    @org.junit.jupiter.api.Disabled("mapper exception swallowed by LifecycleChain; chain stalls instead of converging (docs/12 §14)")
+    // The mapper failure is wrapped as FatalTaskException by ChainTypes and
+    // LifecycleChain propagates onOutboxSuccess failures, failing the stage task.
     @Test
     void mapperThrowsConvergesViaFailureEdgeAndDeadLetters() throws Exception {
         List<String> stage2Received = new CopyOnWriteArrayList<>();
@@ -232,11 +401,11 @@ class ChainedEngineTest {
                 .build();
 
         chain.dispatch(orderPlain, "A1");
-        // Default retry policy retries the stage task first (mapper throws on every
-        // attempt); the failure edge fires only once attempts are exhausted.
+        // Mapper failures are fatal (no retries): the stage task dead-letters and
+        // the failure edge fires with the wrapped mapper exception.
         long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         while (System.nanoTime() < deadline && compensations.isEmpty()) Thread.sleep(50);
-        assertEquals(List.of("failed:mapper boom"), compensations,
+        assertEquals(List.of("failed:chain mapper failed for fan.stage2"), compensations,
                 "failure edge must compensate the mapper failure");
         assertEquals(List.of(), stage2Received, "next stage must not run when its mapper throws");
         long dlqDeadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
@@ -525,5 +694,142 @@ class ChainedEngineTest {
         } finally {
             child.close();
         }
+    }
+
+    // #35a: fan-out beyond maxFanOut is a mapper failure (docs/12 §9): the
+    // source stage dead-letters, no partial fan-out is dispatched, and a
+    // failure edge compensates. At-limit expansion still flows.
+    @Test
+    void fanOutExceedingMaxFanOutFailsAsMapperFailureWithoutPartialDispatch() throws Exception {
+        List<String> itemReceived = new CopyOnWriteArrayList<>();
+        List<String> compensations = new CopyOnWriteArrayList<>();
+        var item = TaskType.of("fanx.item", String.class, String.class,
+                (in, ctx) -> { itemReceived.add(in); return "item-done"; });
+        var compensate = TaskType.of("fanx.compensate", String.class, String.class,
+                (in, ctx) -> { compensations.add(in); return "compensated"; });
+        var orderPlain = TaskType.of("fanx.order", String.class, String.class,
+                (in, ctx) -> in);
+
+        var itemEngine = LocalTaskEngines.local(config("fanx-item"), HandlerRegistry.of(item));
+        var compEngine = LocalTaskEngines.local(config("fanx-comp"), HandlerRegistry.of(compensate));
+        java.util.function.Function<Object, ?> expand = r -> "small".equals(r)
+                ? List.of("i1", "i2", "i3")
+                : List.of("i1", "i2", "i3", "i4", "i5");
+        var orderStaged = Stage.decorate(orderPlain, List.of(
+                NextEdge.main(itemEngine, item, expand, 3),
+                NextEdge.onFailure(compEngine, compensate, err -> "failed:" + err.getMessage())));
+        var orderEngine = LocalTaskEngines.local(config("fanx-order"),
+                HandlerRegistry.of(orderStaged.type()));
+        manager = EngineManager.builder()
+                .engine("fanx-order", orderEngine)
+                .engine("fanx-item", itemEngine)
+                .engine("fanx-comp", compEngine)
+                .build();
+        manager.startAll();
+        var chain = ChainedEngine.builder()
+                .stage(orderStaged.toStage(orderEngine))
+                .stage(new Stage<>(itemEngine, item, List.of()))
+                .stage(new Stage<>(compEngine, compensate, List.of()))
+                .build();
+
+        // At the limit (3): flows normally.
+        chain.dispatch(orderPlain, "small");
+        awaitTrue("at-limit fan-out delivered", () -> itemReceived.size() == 3);
+        assertEquals(Set.of("i1", "i2", "i3"), new HashSet<>(itemReceived));
+
+        // Over the limit (5 > 3): mapper failure, dead-letter, compensation,
+        // and no partial dispatch of the first items.
+        chain.dispatch(orderPlain, "big");
+        awaitTrue("compensation received", () -> !compensations.isEmpty());
+        assertEquals(1, compensations.size());
+        assertTrue(compensations.get(0).contains("exceeds maxFanOut=3"), compensations.get(0));
+        Thread.sleep(300);
+        assertEquals(3, itemReceived.size(), "over-limit fan-out must not dispatch partially");
+        awaitTrue("failing stage dead-lettered",
+                () -> orderEngine.listDeadLetters(10).stream()
+                        .anyMatch(d -> "big".equals(d.envelope().payload())));
+    }
+
+    // #35b: whole-chain join timeout reports the partial stage trail
+    // (completed stages keep their results; in-flight stage settles later).
+    @Test
+    void wholeChainJoinTimeoutReportsPartialStageTrail() throws Exception {
+        var stage2Entered = new CountDownLatch(1);
+        var releaseStage2 = new CountDownLatch(1);
+        var s1 = TaskType.of("ct.s1", String.class, String.class, (in, ctx) -> "one:" + in);
+        var s2 = TaskType.of("ct.s2", String.class, String.class, (in, ctx) -> {
+            stage2Entered.countDown();
+            if (!releaseStage2.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("latch");
+            return "two:" + in;
+        });
+        var s3 = TaskType.of("ct.s3", String.class, String.class, (in, ctx) -> "three:" + in);
+
+        var chain = ChainedEngine.builder()
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("ct-s1"), s1)
+                .stage(config("ct-s2"), s2, r -> r)
+                .stage(config("ct-s3"), s3, r -> r)
+                .build();
+        ownedChain = chain;
+        chain.start();
+
+        var started = chain.start(s1, "x");
+        assertTrue(stage2Entered.await(5, TimeUnit.SECONDS));
+        var partial = started.join(Duration.ofMillis(200));
+        assertEquals(true, partial.timedOut());
+        assertTrue(partial.stages().size() >= 1, partial.stages().toString());
+        assertEquals(ForkState.DONE, partial.stages().get(0).state());
+        assertEquals(List.of("one:x"), partial.stages().get(0).results());
+
+        releaseStage2.countDown();
+        var complete = started.join(Duration.ofSeconds(10));
+        assertEquals(false, complete.timedOut());
+        assertEquals(3, complete.stages().size());
+        assertEquals(List.of("one:x"), complete.stages().get(0).results());
+        assertEquals(List.of("two:one:x"), complete.stages().get(1).results());
+        assertEquals(List.of("three:two:one:x"), complete.stages().get(2).results());
+    }
+
+    // #35c: root cancel while a downstream stage is running: the running
+    // stage's late success is fenced and the next stage never dispatches
+    // (docs/12 §8).
+    @Test
+    void rootCancelWhileDownstreamRunningStopsNextStage() throws Exception {
+        var stage2Entered = new CountDownLatch(1);
+        var releaseStage2 = new CountDownLatch(1);
+        List<String> stage3Received = new CopyOnWriteArrayList<>();
+        var s1 = TaskType.of("rc.s1", String.class, String.class, (in, ctx) -> "one:" + in);
+        var s2 = TaskType.of("rc.s2", String.class, String.class, (in, ctx) -> {
+            stage2Entered.countDown();
+            if (!releaseStage2.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("latch");
+            return "two:" + in;
+        });
+        var s3 = TaskType.of("rc.s3", String.class, String.class,
+                (in, ctx) -> { stage3Received.add(in); return "three:" + in; });
+
+        var chain = ChainedEngine.builder()
+                .engineFactory(LocalTaskEngines::local)
+                .stage(config("rc-s1"), s1)
+                .stage(config("rc-s2"), s2, r -> r)
+                .stage(config("rc-s3"), s3, r -> r)
+                .build();
+        ownedChain = chain;
+        chain.start();
+
+        var started = chain.start(s1, "x");
+        assertTrue(stage2Entered.await(5, TimeUnit.SECONDS), "stage2 must be running");
+        assertEquals(true, started.cancel());
+        releaseStage2.countDown();
+
+        var result = started.join(Duration.ofSeconds(10));
+        assertEquals(false, result.timedOut());
+        Thread.sleep(300);
+        assertTrue(stage3Received.isEmpty(),
+                "stage3 must never dispatch after root cancel, got " + stage3Received);
+        assertTrue(result.stages().stream().anyMatch(s -> s.state() == ForkState.CANCELLED),
+                "a stage must be recorded cancelled: " + result.stages());
+        assertTrue(result.stages().stream()
+                        .noneMatch(s -> s.results().contains("three:two:one:x")),
+                "no stage3 result may be recorded: " + result.stages());
     }
 }

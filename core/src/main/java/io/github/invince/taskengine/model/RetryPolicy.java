@@ -29,6 +29,11 @@ public record RetryPolicy(int maxAttempts, Duration baseDelay, double multiplier
         return new RetryPolicy(maxAttempts, baseDelay, multiplier, maxDelay);
     }
 
+    /** Factory with argument order (attempts, base delay, max delay, multiplier). */
+    public static RetryPolicy of(int maxAttempts, Duration baseDelay, Duration maxDelay, double multiplier) {
+        return new RetryPolicy(maxAttempts, baseDelay, multiplier, maxDelay);
+    }
+
     /** Delay before attempt {@code nextAttempt} (2nd attempt = index 1), capped, without jitter. */
     public Duration delayForAttempt(int nextAttempt) {
         if (maxAttempts <= 1 || baseDelay.isZero()) return Duration.ZERO;

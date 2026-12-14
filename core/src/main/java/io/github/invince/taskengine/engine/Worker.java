@@ -228,7 +228,9 @@ final class Worker {
     }
 
     private void checkResultSize(TaskType<?, ?> type, Object result) {
-        if (result == null || engine.isDirectPayload()) return;
+        // Applies to local direct payloads too (encode = size estimate there);
+        // an oversized result must fail fatal before onSucceed (docs/08 §5.3).
+        if (result == null) return;
         @SuppressWarnings({"unchecked", "rawtypes"}) byte[] encoded =
                 engine.codec().encode(result, (Class) type.resultType());
         if (encoded.length > engine.config().maxResultBytes()) {

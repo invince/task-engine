@@ -6,7 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import io.github.invince.taskengine.model.JoinState;
+import io.github.invince.taskengine.lifecycle.TaskLifecycle;
+import io.github.invince.taskengine.lifecycle.TaskOutcome;
+import io.github.invince.taskengine.model.ResultMode;
 import io.github.invince.taskengine.TaskEngine;
+import io.github.invince.taskengine.api.DrainResult;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.FatalTaskException;
 import io.github.invince.taskengine.api.ForkClosedException;
@@ -334,12 +339,14 @@ public abstract class AbstractEngineConformanceTest {
     @Test
     void concurrentSubmitWhileWorkersCompleteNoLostOrDuplicate() throws Exception {
         AtomicInteger executions = new AtomicInteger();
+        Set<Integer> executedValues = ConcurrentHashMap.newKeySet();
         var dbl = TaskType.of("tck.double", Integer.class, Integer.class,
-                (n, ctx) -> { executions.incrementAndGet(); return n * 2; });
-        var engine = tracked(queue("churn"), HandlerRegistry.of(dbl), 4);
+                (n, ctx) -> { executions.incrementAndGet(); executedValues.add(n); return n * 2; });
+        var engine = tracked(queue("churn"), HandlerRegistry.of(dbl), 8);
         engine.start();
         var fork = engine.fork(ForkOptions.defaults("tck-churn"));
-        int threads = 4, perThread = 10;
+        int threads = 8, perThread = 25;
+        Set<Integer> acceptedValues = ConcurrentHashMap.newKeySet();
         var barrier = new CyclicBarrier(threads);
         java.util.List<Throwable> submitErrors = new CopyOnWriteArrayList<>();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
@@ -350,6 +357,7 @@ public abstract class AbstractEngineConformanceTest {
                 for (int i = 0; i < perThread; i++) {
                     try {
                         fork.submit(dbl, base + i);
+                        acceptedValues.add(base + i);
                     } catch (Throwable e) {
                         submitErrors.add(e);
                     }
@@ -362,9 +370,13 @@ public abstract class AbstractEngineConformanceTest {
         assertEquals(0, submitErrors.size(), "submit must not fail under contention: " + submitErrors);
         fork.seal();
         var joined = fork.join(Duration.ofSeconds(60)).requireAllSucceeded();
-        assertEquals(threads * perThread, executions.get(),
+        // At-least-once: redelivery may re-execute a task, but every accepted
+        // task must execute at least once and be recorded exactly once.
+        assertTrue(executions.get() >= threads * perThread,
                 "executions (join state=" + joined.state() + ", results=" + joined.results().size()
-                        + ", pending=" + joined.pending() + ")");
+                        + ", pending=" + joined.pending() + ", accepted=" + acceptedValues.size()
+                        + ", distinctExecuted=" + executedValues.size() + ")");
+        assertEquals(acceptedValues, executedValues);
         assertEquals(threads * perThread, joined.results().size());
         assertEquals(threads * perThread,
                 joined.results().stream().map(r -> r.value()).distinct().count());
@@ -415,4 +427,220 @@ public abstract class AbstractEngineConformanceTest {
     // #16/#25 lease-reclaim fencing lives in RedisConformanceTest (two engines):
     // a single in-process engine's renewer keeps the lease alive by design, so
     // reclaim can only happen once the owning node's renewer stops (docs/03 §13).
+
+    // #15 (partial): pause stops claiming; resume drains queued work to completion.
+    @Test
+    void pauseStopsClaimingAndResumeCompletesWork() throws Exception {
+        AtomicInteger executions = new AtomicInteger();
+        var count = TaskType.of("tck.count", String.class, String.class,
+                (in, ctx) -> { executions.incrementAndGet(); return in; });
+        var engine = tracked(queue("pause"), HandlerRegistry.of(count), 2);
+        engine.start();
+        engine.pause();
+        var fork = engine.fork(ForkOptions.defaults("tck-pause"));
+        fork.submit(count, "x");
+        fork.seal();
+        Thread.sleep(300);
+        assertEquals(0, executions.get(), "paused engine must not claim");
+        engine.resume();
+        fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
+        assertEquals(1, executions.get());
+    }
+    // (docs/04 §1.1), even when the engine was paused before drain was called.
+    @Test
+    void drainCompletesQueuedAndDelayedRetryWork() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        var flaky = TaskType.of("tck.flakydrain", String.class, String.class, (in, ctx) -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new io.github.invince.taskengine.api.RetryableTaskException("again");
+            }
+            return "ok";
+        }).withRetry(RetryPolicy.fixed(3, Duration.ofMillis(150)));
+        var engine = tracked(queue("drainq"), HandlerRegistry.of(flaky), 2);
+        engine.start();
+        engine.pause();
+        var fork = engine.fork(ForkOptions.defaults("tck-drainq"));
+        fork.submit(flaky, "x");
+        fork.seal();
+        DrainResult drained = engine.drain(Duration.ofSeconds(15));
+        assertTrue(drained.drained(),
+                "drain must process queued + delayed-retry work to empty, got " + drained
+                        + " attempts=" + attempts.get() + " status=" + engine.status());
+        assertEquals(List.of("ok"), fork.join(Duration.ofSeconds(5)).results().stream()
+                .map(r -> r.value()).toList());
+        assertEquals(2, attempts.get());
+    }
+    // #15 (partial): drain also waits for already in-flight handlers to settle.
+    @Test
+    void drainWaitsForInFlightToSettle() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        var slow = TaskType.of("tck.drain", String.class, String.class, (in, ctx) -> {
+            started.countDown();
+            if (!release.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("latch");
+            return "ok";
+        });
+        var engine = tracked(queue("drain"), HandlerRegistry.of(slow), 1);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-drain"));
+        fork.submit(slow, "inflight");
+        fork.seal();
+        assertTrue(started.await(15, TimeUnit.SECONDS));
+        var drainFuture = java.util.concurrent.CompletableFuture.supplyAsync(
+                () -> engine.drain(Duration.ofSeconds(15)));
+        Thread.sleep(300);
+        assertTrue(!drainFuture.isDone(), "drain must wait for the in-flight handler");
+        release.countDown();
+        DrainResult drained = drainFuture.get(20, TimeUnit.SECONDS);
+        assertTrue(drained.drained(), "drain completes once in-flight settles");
+        var joined = fork.join(Duration.ofSeconds(5));
+        assertEquals(List.of("ok"), joined.results().stream().map(r -> r.value()).toList(),
+                "in-flight result must be recorded: " + joined);
+    }
+
+    // #3: multiple concurrent waiters on one fork get consistent results (docs/08 I7/A15).
+    @Test
+    void multipleWaitersGetConsistentResults() throws Exception {
+        var dbl = TaskType.of("tck.double", Integer.class, Integer.class, (n, ctx) -> n * 2);
+        var engine = tracked(queue("multiwait"), HandlerRegistry.of(dbl), 4);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-multiwait"));
+        for (int i = 1; i <= 10; i++) fork.submit(dbl, i);
+        fork.seal();
+        int waiters = 8;
+        var pool = Executors.newFixedThreadPool(waiters);
+        var start = new CountDownLatch(1);
+        List<List<Object>> seen = new CopyOnWriteArrayList<>();
+        List<Throwable> errors = new CopyOnWriteArrayList<>();
+        for (int w = 0; w < waiters; w++) {
+            pool.submit(() -> {
+                try {
+                    start.await(10, TimeUnit.SECONDS);
+                    var joined = fork.join(Duration.ofSeconds(15));
+                    seen.add(joined.results().stream().map(r -> r.value()).toList());
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+                return null;
+            });
+        }
+        start.countDown();
+        pool.shutdown();
+        assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
+        assertEquals(0, errors.size(), "waiter errors: " + errors);
+        var expected = List.of(2, 4, 6, 8, 10, 12, 14, 16, 18, 20);
+        assertEquals(waiters, seen.size());
+        for (var s : seen) assertEquals(expected, s, "every waiter must see the same result set");
+    }
+    // #4: join timeout does not poison the fork; a later join returns final results.
+    @Test
+    void joinAfterTimeoutReturnsFinalResults() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        var slow = TaskType.of("tck.slowjoin", String.class, String.class, (in, ctx) -> {
+            started.countDown();
+            if (!release.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("latch");
+            return "done";
+        });
+        var engine = tracked(queue("jointimeout"), HandlerRegistry.of(slow), 2);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-jointimeout"));
+        fork.submit(slow, "x");
+        fork.seal();
+        assertTrue(started.await(15, TimeUnit.SECONDS));
+        var first = fork.join(Duration.ofMillis(200));
+        assertEquals(JoinState.TIMED_OUT, first.state());
+        assertEquals(1, first.pending());
+        release.countDown();
+        var second = fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
+        assertEquals(List.of("done"), second.results().stream().map(r -> r.value()).toList());
+    }
+    // #7: AGGREGATE (default) and PER_TASK result modes.
+    @Test
+    void aggregateAndPerTaskResultModes() {
+        var echo = TaskType.of("tck.echo", String.class, String.class, (in, ctx) -> in);
+        var engine = tracked(queue("modes"), HandlerRegistry.of(echo), 2);
+        engine.start();
+
+        var agg = engine.fork(ForkOptions.builder().name("tck-agg").resultMode(ResultMode.AGGREGATE).build());
+        var a1 = agg.submit(echo, "a");
+        var a2 = agg.submit(echo, "b");
+        agg.seal();
+        var aggJoined = agg.join(Duration.ofSeconds(15)).requireAllSucceeded();
+        assertEquals(List.of("a", "b"), aggJoined.results().stream().map(r -> r.value()).toList());
+        assertEquals(a1.taskId(), aggJoined.results().get(0).taskId());
+        assertEquals(a2.taskId(), aggJoined.results().get(1).taskId());
+
+        var perTask = engine.fork(ForkOptions.builder().name("tck-per").resultMode(ResultMode.PER_TASK).build());
+        var p1 = perTask.submit(echo, "x");
+        var p2 = perTask.submit(echo, "y");
+        perTask.seal();
+        var perJoined = perTask.join(Duration.ofSeconds(15)).requireAllSucceeded();
+        assertEquals(2, perJoined.results().size());
+        assertEquals(p1.taskId(), perJoined.results().get(0).taskId());
+        assertEquals("x", perJoined.results().get(0).value());
+        assertEquals(p2.taskId(), perJoined.results().get(1).taskId());
+        assertEquals("y", perJoined.results().get(1).value());
+    }
+    // #40: a throwing lifecycle hook must not change the terminal state (docs/08 A17).
+    @Test
+    void throwingLifecycleHookDoesNotChangeTerminalState() {
+        TaskLifecycle badHook = new TaskLifecycle() {
+            @Override public void onSuccess(io.github.invince.taskengine.api.TaskContext ctx, Object result) {
+                throw new RuntimeException("hook boom");
+            }
+
+            @Override public void afterExecute(io.github.invince.taskengine.api.TaskContext ctx,
+                    io.github.invince.taskengine.lifecycle.TaskOutcome outcome) {
+                throw new RuntimeException("after boom");
+            }
+        };
+        var type = TaskType.of("tck.hooked", String.class, String.class, (in, ctx) -> "v:" + in)
+                .withLifecycle(badHook);
+        var engine = tracked(queue("hook"), HandlerRegistry.of(type), 2);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-hook"));
+        fork.submit(type, "x");
+        fork.seal();
+        var joined = fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
+        assertEquals(List.of("v:x"), joined.results().stream().map(r -> r.value()).toList());
+    }
+
+    // C10: retryable failure exhausting maxAttempts lands in DLQ exactly once
+    // (docs/04 failure matrix; handler sees exactly maxAttempts executions).
+    @Test
+    void retryExhaustionDeadLettersAfterMaxAttempts() {
+        AtomicInteger attempts = new AtomicInteger();
+        var always = TaskType.of("tck.alwaysfail", String.class, String.class, (in, ctx) -> {
+            attempts.incrementAndGet();
+            throw new RetryableTaskException("nope");
+        }).withRetry(RetryPolicy.fixed(3, Duration.ofMillis(10)));
+        var engine = tracked(queue("exhaust"), HandlerRegistry.of(always), 2);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-exhaust"));
+        fork.submit(always, "x");
+        fork.seal();
+        var joined = fork.join(Duration.ofSeconds(30));
+        assertEquals(1, joined.failures().size(), "exhausted task must fail: " + joined);
+        assertEquals(3, attempts.get(), "handler must run exactly maxAttempts times");
+        assertEquals(1, engine.listDeadLetters(10).size());
+        assertEquals(0, joined.pending());
+    }
+
+    // C19 (graceful half): stop() after completion is clean and already-settled
+    // results remain readable. (Forced/abort restart is covered by the
+    // local/redis restart chaos tests.)
+    @Test
+    void gracefulStopKeepsSettledResultsReadable() {
+        var echo = TaskType.of("tck.echo", String.class, String.class, (in, ctx) -> in);
+        var engine = tracked(queue("graceful"), HandlerRegistry.of(echo), 2);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-graceful"));
+        fork.submit(echo, "x");
+        fork.seal();
+        fork.join(Duration.ofSeconds(15)).requireAllSucceeded();
+        engine.stop();
+        var again = fork.join(Duration.ofSeconds(5)).requireAllSucceeded();
+        assertEquals(List.of("x"), again.results().stream().map(r -> r.value()).toList());
+    }
 }

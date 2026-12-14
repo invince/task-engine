@@ -194,6 +194,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
 
     @Override
     public void renew(Delivery delivery) {
+        if (LocalFaults.renewalPaused()) return; // test hook: lease will expire
         InFlight f = inFlight.get(delivery.deliveryId());
         if (f != null) {
             // replace lease deadline (record field is volatile via new entry)
@@ -204,6 +205,11 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
 
     @Override
     public void ack(Delivery delivery) {
+        // Test hooks (docs/04 §1.2): suppressing the ack simulates a crash
+        // after the terminal plan landed; the delivery stays inFlight until
+        // its lease expires and it is redelivered (then SKIP_TERMINAL/STALE
+        // fencing in onStart discards it without re-executing).
+        if (LocalFaults.consumeCrashAfterExecute() || LocalFaults.consumeDropNextAck()) return;
         inFlight.remove(delivery.deliveryId());
     }
 
@@ -265,6 +271,11 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
 
     @Override
     public ApplyResult apply(TransitionPlan plan) {
+        // Test hook: fail the whole plan atomically (no mutation), as a version
+        // conflict would; the core ledger recomputes and reapplies.
+        if (LocalFaults.consumeFailLedgerWriteOnce()) {
+            throw new ConflictException("injected ledger write failure (LocalFaults)");
+        }
         ForkRecord r = forks.computeIfAbsent(plan.fork(), id -> new ForkRecord());
         boolean settledNow = false;
         r.lock.lock();

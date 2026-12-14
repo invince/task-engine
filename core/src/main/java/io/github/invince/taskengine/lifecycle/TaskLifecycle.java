@@ -22,7 +22,10 @@ public interface TaskLifecycle {
      * must-deliver notifications here via {@code ctx.outbox()}; entries are
      * merged atomically into the succeed plan. Sending directly in a hook
      * (best-effort publish) has NO atomicity — use the outbox for anything
-     * that must not be lost or duplicated across a crash.
+     * that must not be lost or duplicated across a crash. Unlike the other
+     * hooks, exceptions here are NOT isolated: they fail the task (retry or
+     * dead-letter per exception type), because the outbox entries are part
+     * of the terminal plan and losing them silently would drop continuations.
      */
     default void onOutboxSuccess(TaskContext ctx, Object result) {}
 

@@ -75,11 +75,12 @@ final class ForkImpl<R> implements Fork<R> {
     private <I, O extends R> TaskRef submitInternal(TaskType<I, O> type, I input, TaskOptions opts,
                                                     RouteDecision route) {
         engine.registry().get(type.id());
-        if (!engine.isDirectPayload()) {
-            byte[] encoded = engine.codec().encode(input, type.inputType());
-            if (encoded.length > engine.config().maxPayloadBytes()) {
-                throw new IllegalArgumentException("payload exceeds maxPayloadBytes: " + encoded.length);
-            }
+        // Size check applies to every backend, including local direct payloads:
+        // for the local codec encode() is a serialization-length estimate
+        // (non-serializable payloads estimate as 1 byte and pass).
+        byte[] encoded = engine.codec().encode(input, type.inputType());
+        if (encoded.length > engine.config().maxPayloadBytes()) {
+            throw new IllegalArgumentException("payload exceeds maxPayloadBytes: " + encoded.length);
         }
         ensureCreated();
         var envelope = engine.buildEnvelope(TaskId.random(), this, type, input, opts, route);
@@ -176,6 +177,7 @@ final class ForkImpl<R> implements Fork<R> {
     public void cancel() {
         ensureCreated();
         engine.ledger().cancel(forkId, new TaskError("CANCELLED", TaskCancelledName(), "fork cancelled", false, null));
+        engine.signalForkCancellation(forkId);
     }
 
     private static String TaskCancelledName() {

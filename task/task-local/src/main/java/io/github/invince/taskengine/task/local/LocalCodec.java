@@ -8,8 +8,8 @@ import java.io.ObjectOutputStream;
 
 /**
  * Direct-object codec for the local backend: payloads travel by reference.
- * encode/decode exist only for size estimation compatibility; the local
- * path itself never serializes (see EngineImpl.isDirectPayload).
+ * encode/decode exist only for size estimation (payload/result byte caps);
+ * the local delivery path itself never serializes.
  */
 public final class LocalCodec implements Codec {
     @Override public String contentType() { return "local-direct"; }

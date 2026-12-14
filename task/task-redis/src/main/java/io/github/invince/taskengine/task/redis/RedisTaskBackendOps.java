@@ -52,6 +52,7 @@ import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisClientConfig;
 import redis.clients.jedis.JedisPool;
+import redis.clients.jedis.JedisPoolConfig;
 import redis.clients.jedis.JedisSentinelPool;
 import redis.clients.jedis.Protocol;
 import redis.clients.jedis.StreamEntryID;
@@ -107,7 +108,14 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                                                  Map<String, Class<?>> inputTypes,
                                                  Map<String, Class<?>> resultTypes,
                                                  RedisBackendConfig config) {
-        JedisPool pool = new JedisPool(hostPort.getHost(), hostPort.getPort());
+        // Default JedisPool maxTotal=8 starves at worker concurrency >= 8
+        // (workers + submitters + renewer + snapshot readers share one pool):
+        // borrows queue indefinitely, leases lapse, reclaim storms follow.
+        JedisPoolConfig poolConfig = new JedisPoolConfig();
+        poolConfig.setMaxTotal(64);
+        poolConfig.setMaxIdle(64);
+        poolConfig.setMinIdle(8);
+        JedisPool pool = new JedisPool(poolConfig, hostPort.getHost(), hostPort.getPort());
         return new RedisTaskBackendOps(pool, codec, inputTypes, resultTypes, config, true);
     }
 
@@ -463,7 +471,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
             args.add(plan.guard() == VersionGuard.REQUIRED ? "1" : "0"); // ARGV[2]
             long nowMs = System.currentTimeMillis();
             args.add(Long.toString(nowMs));                                        // ARGV[3]
-            long retentionSec = retentionSeconds(plan);
+            long retentionSec = retentionSeconds(jedis, plan);
             args.add(Long.toString(retentionSec));                                 // ARGV[4]
             args.add(base() + ":fork:" + plan.fork().value());                     // ARGV[5] channel prefix
             args.add(Long.toString(plan.sequence()));                              // ARGV[6]
@@ -528,6 +536,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                       redis.call('EXPIRE', KEYS[2], ARGV[4])
                       redis.call('EXPIRE', KEYS[3], ARGV[4])
                       redis.call('EXPIRE', KEYS[4], ARGV[4])
+                      redis.call('SET', KEYS[1] .. ':expired', '1', 'EX', tonumber(ARGV[4]) * 4)
                       redis.call('PUBLISH', ARGV[5] .. ':settled', 'settled')
                     end
                     return {nv, ARGV[6]}
@@ -555,11 +564,19 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         });
     }
 
-    private long retentionSeconds(TransitionPlan plan) {
+    private long retentionSeconds(Jedis jedis, TransitionPlan plan) {
         for (var m : plan.mutations()) {
             if (m instanceof TransitionPlan.Mutation.CreateFork c && c.spec().retention() != null) {
                 return Math.max(1, c.spec().retention().toSeconds());
             }
+        }
+        // Non-create plans (submit/complete/…) must reuse the fork's own
+        // retention recorded at creation; falling back to the 24h default here
+        // would reset the TTL on every terminal apply and ignore short
+        // per-fork retentions.
+        String stored = jedis.hget(forkHash(plan.fork()), "retentionSec");
+        if (stored != null) {
+            try { return Math.max(1, Long.parseLong(stored)); } catch (NumberFormatException ignored) {}
         }
         return 24 * 3600;
     }
@@ -574,6 +591,8 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
             fields.put("failed", 0); fields.put("cancelled", 0); fields.put("links", 0);
             fields.put("nextSequence", 0); fields.put("maxTasks", c.spec().maxTasks());
             fields.put("resultMode", c.spec().resultMode().name());
+            fields.put("retentionSec", c.spec().retention() != null
+                    ? Math.max(1, c.spec().retention().toSeconds()) : 24 * 3600);
             fields.put("createdAtMs", nowMs);
             fields.put("name", c.spec().name());
             int i = args.size() + 1;
@@ -816,8 +835,18 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                             emptyToNull(f.getOrDefault("errorMessage", "")),
                             false, null);
                     long deadMs = f.containsKey("deadAtMs") ? Long.parseLong(f.get("deadAtMs")) : System.currentTimeMillis();
+                    Envelope env;
+                    try {
+                        env = fromFields(f);
+                    } catch (RuntimeException undecodable) {
+                        // Poison entries (deadLetterRaw) carry undecodable payloads by
+                        // definition; listing must still surface them, with null payload.
+                        var copy = new LinkedHashMap<>(f);
+                        copy.put("payloadB64", "");
+                        env = fromFields(copy);
+                    }
                     return new DeadLetterEntry(
-                            fromFields(f), error, Instant.ofEpochMilli(deadMs));
+                            env, error, Instant.ofEpochMilli(deadMs));
                 })
                 .toList());
     }
@@ -892,7 +921,16 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     public ForkSnapshot snapshot(ForkId fork, SnapshotProjection projection) {
         return withJedis(jedis -> {
             Map<String, String> head = jedis.hgetAll(forkHash(fork));
-            if (head.isEmpty()) return ForkSnapshot.empty(fork);
+            if (head.isEmpty()) {
+                // Fork hash expired: report EXPIRED (via tombstone) instead of
+                // looking like a never-created OPEN fork, so join can return
+                // EXPIRED per docs/08 A16 instead of timing out.
+                if (jedis.exists(forkHash(fork) + ":expired")) {
+                    return new ForkSnapshot(fork, 0, ForkState.EXPIRED, 0, 0, 0, 0, 0, 0, 0,
+                            Integer.MAX_VALUE, ResultMode.AGGREGATE, null, null, null, Map.of(), Set.of());
+                }
+                return ForkSnapshot.empty(fork);
+            }
             Map<TaskId, TaskRecord> tasks = readTasks(jedis, fork, projection);
             Set<ForkId> children = projection.includeChildren()
                     ? jedis.smembers(childrenKey(fork)).stream().map(ForkId::of).collect(java.util.stream.Collectors.toSet())
@@ -1008,5 +1046,37 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         }
     }
     @Override public TaskBackendCapabilities capabilities() { return new TaskBackendCapabilities(true, true); }
+
+    /**
+     * Workers, submitters, the lease renewer, the delay-promotion loop and
+     * snapshot readers all borrow from this one Jedis pool. If maxTotal cannot
+     * cover the engine's worker slots plus headroom, borrows queue up, leases
+     * lapse while the renewer waits for a connection, and reclaim storms /
+     * stalled forks follow (observed at concurrency 8 with the Jedis default
+     * pool of 8). Warn at startup instead of failing obscurely under load.
+     */
+    @Override
+    public List<String> startupWarnings(int maxSlots) {
+        int poolMax;
+        if (pool instanceof org.apache.commons.pool2.impl.GenericObjectPool<?> generic) {
+            poolMax = generic.getMaxTotal();
+        } else {
+            return List.of();
+        }
+        if (poolMax <= 0) return List.of();
+        if (maxSlots < 0) {
+            return List.of("engine concurrency is unbounded (maxSlots<0) but Redis pool maxTotal=" + poolMax
+                    + ": worker/submitter/renewer borrows share this pool and can starve each other;"
+                    + " set a bounded maxSlots and a JedisPoolConfig maxTotal >= maxSlots + 8");
+        }
+        int needed = maxSlots + 8;
+        if (poolMax < needed) {
+            return List.of("Redis pool maxTotal=" + poolMax + " < engine maxSlots=" + maxSlots
+                    + " + headroom 8: workers, submitters, renewer and promotion share this pool;"
+                    + " too small causes borrow starvation, lease lapse and reclaim storms."
+                    + " Increase JedisPoolConfig maxTotal to at least " + needed);
+        }
+        return List.of();
+    }
 }
 

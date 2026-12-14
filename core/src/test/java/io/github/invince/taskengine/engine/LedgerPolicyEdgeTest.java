@@ -129,11 +129,11 @@ class LedgerPolicyEdgeTest {
     @Test void cancelTaskBranches() {
         assertEquals(LedgerPolicy.TransitionKind.STALE, p.planCancelTask(snap(ForkState.OPEN,0,0), task, null).kind());
         assertEquals(LedgerPolicy.TransitionKind.STALE, p.planCancelTask(snap(ForkState.OPEN,1,1, rec(TaskState.SUCCEEDED,1,"w",false)), task, null).kind());
-        // RUNNING -> marker only, no UpdateFork
+        // RUNNING (cooperative cancel path) -> terminal CANCELLED booking with pending decrement
         var run = p.planCancelTask(snap(ForkState.SEALED,1,1, rec(TaskState.RUNNING,2,"w",false)), task, TaskError.of(new RuntimeException("c"), false));
-        assertEquals(1, run.plan().mutations().size());
+        assertEquals(2, run.plan().mutations().size());
         var set = (TransitionPlan.Mutation.SetTask) run.plan().mutations().get(0);
-        assertEquals(TaskState.RUNNING, set.state()); assertTrue(set.cancelRequested());
+        assertEquals(TaskState.CANCELLED, set.state()); assertTrue(set.cancelRequested());
         // QUEUED unsealed -> cancelled, no settle state
         var q = p.planCancelTask(snap(ForkState.OPEN,1,1, rec(TaskState.QUEUED,0,null,false)), task, null);
         var upd = (TransitionPlan.Mutation.UpdateFork) q.plan().mutations().get(1);

@@ -1,93 +1,168 @@
-# 14 - Test checklist (inventory of tested features)
+# 14 - Integration test checklist (spec → coverage)
 
-> Records every feature and backend currently covered by the repository's automated tests, as a regression comparison table.
-> The test-order decision is in `04` §1 (implementation + unit tests → demo verification → Testcontainers → conformance to close out).
+> Organizes every integration-level test point required by the spec documents
+> (`01`–`13`, excluding the draft JDBC design `11`) and marks the current
+> coverage. Status: ✅ covered · 🟡 partial · ❌ not yet · 🚫 blocked / not in v2.0.
+> Unit tests (core state machine, codec edges, config validation) are inventoried
+> in the appendix; this document focuses on integration/contract/chaos points.
 
 ## How to run
 
 ```bash
-mvn test                                   # whole reactor (core/local/redis/k8s/codec/starter/demo)
-mvn -pl task/task-redis -am test           # Redis integration only (needs local Docker)
-mvn -pl conformance -am test -Dtest=FeatureIntegrationTest
+mvn test                                                  # whole reactor (needs Docker for Redis/K8s-smoke modules)
+mvn -pl conformance -am test -Dtest=LocalConformanceTest  # local TCK only
+mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK (Testcontainers, redis:7-alpine, port 16379)
+mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # cross-backend feature matrix (IT-01..IT-06)
 ```
 
-- Redis-related tests use Testcontainers to pull `redis:7-alpine`, with a fixed mapped port `16379` and Ryuk disabled (local Docker port allocation is unstable); containers are started and stopped by the test classes themselves;
-- the other modules' tests have no external dependencies (the K8s backend uses a fake JobApi and does not connect to a real cluster).
+Totals (2026-12): **245 test methods declared under `src/test`**, plus **24 abstract
+TCK scenarios** in `AbstractEngineConformanceTest` executed on both backends
+(local + redis), plus 5 parameterized feature-matrix scenarios ×2 backends.
 
-## Feature integration matrix (same scenarios × two backends)
+## 1. Core contract (TCK) — `docs/04` §1.1, `docs/08` §6, `docs/01` §7
 
-Test class: `FeatureIntegrationTest` in the `conformance` module, parameterized enum `Backend { LOCAL, REDIS }`.
-Each scenario runs once on each backend with identical assertions — this is currently the cross-backend consistency verification substituting for the TCK.
+Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 
-| # | Feature scenario | Assertion essentials | LOCAL | REDIS |
+| # | Test point | Spec | Status | Where |
 |---|---|---|---|---|
-| IT-01 | submit → join all succeed | Results in submission order, ×2 results correct | ✓ | ✓ |
-| IT-02 | Succeed after a retryable failure (retry) | attempts=2, second result correct (Redis goes through delayed promotion) | ✓ | ✓ |
-| IT-03 | Fatal failure enters DLQ | failures=1, broker status deadLetters ≥ 1 | ✓ | ✓ |
-| IT-04 | Cancel the whole fork while paused | state=CANCELLED, handler never executed | ✓ | ✓ |
-| IT-05 | Priority claim order (low submitted first, high submitted later; single-slot serialization strictly asserts order in LocalBehaviorTest; this matrix asserts only that both complete) | Both complete | ✓ | ✓ |
-| IT-06 | RoutedEngine across backends: big input routes to a Redis engine, small input falls back to a local engine; RouteDecision persisted in the Redis ledger (conformance module `RoutedIntegrationTest`, not part of the 5×2 matrix) | call results land on the correct targets; ledger record carries ruleId/targetQueue | ✓ (fallback) | ✓ (route target) |
+| C1 | Empty fork seals to DONE immediately | 08 A2/I5 | ✅ | TCK `emptyFork…` via seal/join |
+| C2 | Single/batch submit-join, results in sequence order | 04, 08 I4 | ✅ | TCK `submitJoinReturnsResultsInSubmitOrder` |
+| C3 | Multiple concurrent waiters, consistent results, no lost wakeup | 08 A15/I7 | ✅ | TCK `multipleWaitersGetConsistentResults` |
+| C4 | Repeated join returns identical results | 01 §7 | ✅ | fencing test re-join, drain tests |
+| C5 | Join again after timeout returns final results | 04 | ✅ local | `joinAfterTimeoutReturnsFinalResults` |
+| C6 | Seal vs submit race: at most one side wins, no accepted task lost | 08 A2 | ✅ | TCK `sealRacingSubmitNeverLosesAcceptedTask` |
+| C7 | Join right after submit never settles early (pending before visibility) | 08 A1/I6 | ✅ | C6 + churn C15 |
+| C8 | ResultMode NONE / AGGREGATE / PER_TASK, per-task ids correct | 04 | ✅ | `LocalBehaviorTest` (NONE), TCK `aggregateAndPerTaskResultModes` |
+| C9 | Retryable failure retried until success; delay promotion (zset→stream on Redis) | 08 A5/A11/A12 | ✅ | TCK `retryThenSuccess`, `RedisEngineTest#retryDelayPromotionOverRedis` |
+| C10 | Retry exhaustion → dead letter | 04 | ✅ | TCK `retryExhaustionDeadLettersAfterMaxAttempts` (exactly maxAttempts executions, 1 DLQ) |
+| C11 | Non-retryable (fatal) → DLQ readable via facade | 08 A13 | ✅ | TCK `fatalFailureIsDeadLetteredAndReadable`, `DLQReadTest`, `DLQRedisTest` |
+| C12 | WAIT_ALL collects all failures; FAIL_FAST returns while slow task runs | 04 | ✅ local | `LocalBehaviorTest` |
+| C13 | Cancel queued task: handler never executes | 04 | ✅ | TCK `cancelBeforeStartNeverExecutes` |
+| C14 | Cancel vs running handler: late success discarded, no result, single terminal record | 08 §3/I3 | ✅ | TCK `cancelRacingRunningHandlerDiscardsLateSuccess` |
+| C15 | Concurrent submit while workers complete: no lost/duplicated work, no surfaced conflicts | 08 A18 | ✅ | TCK `concurrentSubmitWhileWorkersCompleteNoLostOrDuplicate` |
+| C16 | Parent-child link: parent settles only after child; child-failure policy; recursive cancel | 04, 08 A9/A10 | 🚫 | structured link deferred (`01` §3.6, `Fork.link` unsupported) |
+| C17 | Pause stops claiming; resume completes queued work | 04 | ✅ | TCK `pauseStopsClaimingAndResumeCompletesWork` |
+| C18 | Drain settles queued + delayed-retry + in-flight work; stops claiming afterwards | 04 §1.1/§3.2 | ✅ | TCK `drainCompletesQueuedAndDelayedRetryWork`, `drainWaitsForInFlightToSettle` |
+| C19 | Graceful stop / awaitQuiescence; forced (abort) stop | 04 | ✅ | TCK `gracefulStopKeepsSettledResultsReadable`; forced abort+restart in `LocalRestartChaosTest`/`RedisRestartChaosTest` |
+| C20 | Fencing: lease reclaimed by another worker, stale attempt's late result discarded, counted once | 04, 08 I3/A3, 03 §13 | ✅ | TCK `reclaimedLeaseStaleResultIsFencedOut` (with renewal paused via LocalFaults.pauseRenewal, reclaim happens at visibility scale ~1s; in-process renewer otherwise keeps the lease alive) |
+| C21 | Poison: unknown typeId rejected at submit / dead-lettered at consume | 04 | ✅ | TCK `unknownTypeRejectedAtSubmit` |
+| C22 | Poison: bad/corrupt payload does not block queue | 04/08 I10 | ✅ redis | `RedisConformanceTest#corruptPayloadDeadLetteredAndQueueNotBlocked` (raw corrupt stream entry → POISON DLQ, queue continues) |
+| C23 | Poison: oversized payload rejected at submit; oversized result → fatal DLQ before ack | 08 §5.3, 04 §3.5 | ✅ local | `oversizedPayloadRejectedAtSubmitAndQueueNotBlocked`, `oversizedResultDeadLettersAndQueueNotBlocked` (local size estimation via `LocalCodec.encode`) |
+| C24 | Registry fingerprint mismatch fails startup; monotonic meta writes | 01 §5.4 | ✅ | TCK/local `fingerprintMismatchFailsSecondEngineStart`, `RedisEngineTest#…Monotonic…` |
+| C25 | Retention expiry: join returns EXPIRED, results not deleted early | 08 A16 | ✅ | `LocalBehaviorTest#retentionExpiryReturnsExpired`, `RedisConformanceTest#retentionExpiryReturnsExpired` (Redis via `:expired` tombstone) |
+| C26 | Idempotent resubmit (same key) executes once | 08 §5.1 | ✅ | TCK `idempotentSubmitDedupesExecution` |
+| C27 | maxTasks cap rejects overflow; deadline-passed task never executes | 08 A1, 01 §3.9 | ✅ | TCK `maxTasksRejectsOverflow`, `deadlinePassedSkipsExecutionAndFails` |
+| C28 | Priority claim order honored | 01 §3.9 | ✅ | TCK + `LocalBehaviorTest` strict order |
 
-The accompanying simple demo acceptance is in `LocalDemoTest` (numeric ×2 sum output) and is not part of this matrix.
+## 2. Atomicity & invariants (integration-visible subset) — `docs/08` §1–§3
 
-## Inventory of existing tests (by module)
-
-| Module | Test class | Count | Coverage |
+| # | Point | Status | Evidence |
 |---|---|---|---|
-| core | `LedgerPolicyTest` | 8 | Submit allocates sequence, sealed rejection, SKIP judgment, success settle, retry state and delayed copy, failure writes DLQ, empty-fork seal, succeed/fail plans carry AppendOutbox mutations |
-| core | `RetryPolicyTest` | 5 | Exponential backoff and capping, attempt bounds, none/fixed, parameter validation |
-| core | `EngineConfigTest` | 5 | Defaults, concurrency alias, EAGER combination validation, queue required |
-| core | `HandlerRegistryTest` | 4 | Duplicate typeId rejection, unknown type, fingerprint stability (registration-order independent) and sensitivity (schema/codec/set) |
-| core | `ModelValuesTest` | 8 | TaskId/ForkId/Envelope/Delivery/SnapshotProjection invariants, TaskError truncation |
-| core | `ApiValuesTest` | 11 | Priority ordering, TaskOptions/ForkOptions/JoinOptions defaults, JoinResult/DrainResult, TaskRef/TaskType validation, CancellationToken |
-| core | `RoutedEngineTest` | 10 | Fallback routing, first-match-wins, type filtering, ruleId handling, predicate exception wrapping, dispatch/call |
-| core | `ChainValidationTest` | 7 | NextEdge mapper exclusivity, Stage defaults/decorate hooks, continuation expansion, LayerEntry forms |
-| core | `SpiHelpersTest` | 7 | Completion factories, NoOpWorkerBackendOps, WorkerSpec/Info defensive copies, Subscription.NOOP |
-| core | `LedgerPolicyEdgeTest` | 8 | planCreate/planStart decision matrix, settle/cancel/seal edge cases, terminal detection |
-| core | `LifecycleChainTest` | 3 | Hook order (engine first / afterExecute reverse unwinding), terminal-state hook failure isolation, beforeExecute failure propagation |
-| task-local | `LocalEngineTest` | 6 | Ordered results, retry success, fatal into failures, idempotent resubmission does not re-execute, call single result, cancel while paused does not execute |
-| task-local | `LocalBehaviorTest` | 12 | Empty fork, submit after seal rejected, unknown type rejection, maxTasks rejection, NONE mode, priority claim order, FAIL_FAST fast return while the slow task is in flight, WAIT_ALL collects both failures, expired deadline does not execute, retention expiry EXPIRED, dual-engine fingerprint conflict startup failure |
-| task-local | `WorkerPullBehaviorTest` | 4 | EAGER pre-pull, LAZY PERMANENT pull-on-demand with idle reuse, LAZY ONESHOT one task per slot then exit, explicit requestWorker bootstrap |
-| task-local | `RoutedEngineTest` | 6 | Routing rule hit, fallback, explain does not submit, decision landed in the ledger (target-backend TaskRecord), duplicate ruleId rejection, predicate exception aborts submit |
-| task-local | `DLQReadTest` | 1 | Dead letters readable via backend SPI and engine facade (envelope/error/deadAt, limit semantics) |
-| task-local | `OutboxTest` | 5 | Handler enqueue delivered as notification task, onSuccess/onFailure hook enqueue, retry-attempt entries discarded (exactly-once at terminal) |
-| task-local | `ChainedEngineTest` | 14 | Three-stage chain across three single-type engines via outbox continuation hooks (order→notify→audit, payload mapping per link), duplicate stage and unknown type rejection, fan-out edges, failure continuation, mapper-throws convergence (disabled: mapper exceptions swallowed by LifecycleChain) |
-| task-local | `LocalCodecTest` | 5 | Serializable round trip (incl. unicode/null), non-serializable fallback byte, garbage/empty/null decode failure |
-| task-local | `LocalTaskEnginesExtraTest` | 4 | Null config/registry/workerOps rejection, local() execution, producerOnly() construction |
-| worker-local | `LocalWorkerBackendOpsTest` | 2 | spawn deduplication by idempotency key, list drains after stop-interruption (including list/stats mapping) |
-| worker-local | `LocalWorkerBackendOpsExtraTest` | 4 | Null-idempotency distinct spawns, list filtering by queue/kind, stats per queue, stop-unknown no-op, drain+respawn |
-| task-redis | `RedisEngineTest` | 4 | submit/join (Streams+Lua), retry delayed promotion (ZSET+HASH→stream), projection snapshot takes only the target task, fingerprint monotonic write rule |
-| task-redis | `DLQRedisTest` | 1 | Dead letters readable from the DLQ stream (XRANGE decode of envelope/error/deadAt) |
-| task-redis | `RedisBackendConfigExtraTest` | 6 | defaults()/builder equivalence, canonical-constructor null defaulting, full overrides |
-| task-redis | `OutboxRedisTest` | 1 | Outbox entry persisted via Lua RPUSH in the succeed plan, relay delivers notification task, pending drains after mark-sent |
-| codec-jackson | `JacksonCodecTest` | 3 | JSON/CBOR record round trip, bad-byte decode failure |
-| codec-jackson | `JacksonCodecEdgeCasesTest` | 8 | Null/empty/nested/unicode values, BigDecimal extremes, wrong-type and malformed decode, Format content types |
-| worker-k8s | `K8sConfigAndOpsExtraTest` | 6 | Config defaults/null-defaulting/immutability, jobNameOf sanitization+truncation, ABORT grace path, STOPPED mapping (fake JobApi) |
-| worker-k8s | `K8sWorkerBackendOpsTest` | 3 | Job-per-worker idempotent spawn and build shape, exact stop by handle, list/stats state mapping (fake JobApi) |
-| worker-k8s | `K8sRealClusterSmokeTest` | 1 | Real-cluster smoke (env-gated TASKENGINE_K8S_SMOKE=true): spawn/list/stats/stop against a live API server in a throwaway namespace |
-| spring-boot-starter | `TaskEngineAutoConfigurationTest` | 1 | Context assembly yields an EngineManager bean, the orders engine is built and call works |
-| spring-boot-starter | `TaskEnginePropertiesAndMetricsTest` | 4 | Properties defaults/setters, MetricsLifecycle counters, health DOWN on null engine |
-| spring-boot-starter | `ActuatorObservabilityTest` | 3 | Health indicator UP with per-engine details, submitted/completed counters, DLQ gauges and dead-letter counters after failure |
-| admin | `TaskEngineAdminEndpointExtraTest` | 6 | Unknown-engine null views, engines list, null-manager endpoint, auto-configuration with/without manager |
-| admin | `TaskEngineAdminEndpointTest` | 3 | Read-only endpoint views (engines/deadLetters/fork) and auto-configuration registration |
-| conformance | `LocalConformanceTest` / `RedisConformanceTest` (abstract suite in `AbstractEngineConformanceTest`) | 16 scenarios × 2 backends | TCK: submit/join order, retry, DLQ read, cancel-before-start, seal, unknown type, maxTasks, priority claim, deadline, idempotency, call, outbox cross-engine delivery, seal-vs-submit race, concurrent submit/complete churn, cancel-vs-running-handler race, lease-reclaim fencing |
-| conformance | `LocalConformanceTest` (local-only additions) | 6 | Multi-waiter join consistency, join-after-timeout, AGGREGATE/PER_TASK modes, pause/resume, drain-of-inflight (queued work stays queued while paused), throwing lifecycle hook isolation |
-| conformance | `FeatureIntegrationTest` / `RoutedIntegrationTest` | 5 + 3 | Moved from the demo module: cross-backend feature matrix (IT-01..IT-05 parameterized ×2) and RoutededEngine routing/decision persistence (IT-06) |
-| conformance | `EngineBenchmarkSmokeTest` | 2 | EngineBenchmark class-load/final smoke (full benchmark runs via main) |
-| conformance | `LocalRestartChaosTest` / `RedisRestartChaosTest` | 2 | Chaos: aborted local task redelivered after engine restart over the same store; queued Redis work survives container restart (AOF replay) |
-| demo | `LocalDemoTest` | 1 | Minimal demo end-to-end output assertion (input sum) |
-| demo | `OutboxDemoTest` | 1 | Outbox demo end-to-end |
-| demo | `DemoAppsExtraTest` | 4 | Demo entry points: runDemo output/sum, outbox demo run, main-method presence on all three demo apps |
-| demo | `ChainDemoTest` | 4 | Minimal chain demos: 1:1 single next, 1:N expansion on one engine, multi-engine main+notify fan-out (numeric pipelines, sum-checked) |
+| A1 | submit: pending++ and enqueue atomic (no visible-before-pending window) | ✅ | C6/C7/C15 (no early settle, no loss under race) |
+| A2 | seal vs submit mutual exclusion; empty fork DONE | ✅ | C6 |
+| A3/A4 | onStart fencing sole entry to execution; onSucceed writes result+counts atomically | ✅ | C20, C14 |
+| A5/A11/A12 | retry: delayed copy before ack, pending unchanged, promotion exactly once | 🟡 | C9 (promotion on Redis verified; exactly-once promotion not directly asserted) |
+| A6/A13 | onFail + DLQ write in same apply (no terminal-without-DLQ window) | ✅ | C11 on both backends |
+| A7/A8 | single-task cancel; whole-fork cancel | ✅ / 🚫 link recursion | C13/C14; recursive part blocked by C16 |
+| A15 | join subscribes before snapshot (no lost wakeup) | ✅ | C3 both backends |
+| A16 | retention cleanup vs join read (no half-expired reads) | ✅ | C25 both backends |
+| A17 | hooks run after terminal write, before ack; hook failure isolation | ✅ | `throwingLifecycleHookDoesNotChangeTerminalState` + `LifecycleChainTest` (unit) |
+| A18 | apply version conflicts are internal: whole-plan retry, never surfaced to callers | ✅ | C15 both backends (bounded-retry budget raised to 100 with backoff) |
+| I1–I10 | global invariants | ✅ mostly | asserted pointwise by C1–C28; cross-queue atomicity explicitly not promised (documented non-guarantee) |
 
-Total 218 test methods declared under `src/test` across modules (plus 16 abstract TCK scenarios in `AbstractEngineConformanceTest` run on both backends, and `FeatureIntegrationTest`'s 5 scenarios parameterized ×2 backends = 10 executions).
+## 3. Chaos / fault injection — `docs/04` §1.2, `docs/03` §13, `docs/08` §3
 
-## Known uncovered areas (to be added, in planned order)
+| # | Scenario | Expected | Status |
+|---|---|---|---|
+| F1 | Crash after `apply` (onSucceed), before ack → redelivery | onStart sees terminal → ack, no double count | ✅ `LocalFaultsTest#crashAfterExecuteRedeliveryDoesNotDoubleCount` (LocalFaults.crashAfterExecute) + `LocalRestartChaosTest` |
+| F2 | Crash after delayed copy written, before ack | ≤1 extra execution, result recorded once | ✅ `LocalFaultsTest#crashAfterDelayedCopyWrittenExecutesAtMostOnceMore` |
+| F3 | Worker GC/pause → lease reclaimed | original result fenced out | ✅ C20 (simulated by blocked handler + lease expiry) |
+| F4 | Redis restart (AOF) | queued work survives, fork not lost | ✅ `RedisRestartChaosTest`, `queuedWorkSurvivesRedisRestart` |
+| F5 | Redis failover / network partition / slow client | client retry, at-least-once, eventual settle | 🟡 partition simulated via CLIENT PAUSE (`redisPausePartitionEventuallyCompletes`, idempotent submit retry dedupes); true failover/Toxiproxy open |
+| F6 | Local fault hooks `LocalFaults.crashAfterExecute / dropNextAck / pauseRenewal / failLedgerWriteOnce` | per-hook assertions: no lost fork, no double accounting, eventual settle | ✅ implemented in `task-local` (`LocalFaults`), covered by `LocalFaultsTest` (incl. atomic ledger-write failure retry) |
+| F7 | Clock skew | affects deadlines only, not ordering/exactly-once | ❌ |
+| F8 | Concurrent submit/complete version-conflict storm | one apply wins, other re-reads and retries, no partial writes | ✅ C15 |
+| F9 | Local JVM crash loses everything | documented positioning, not a bug | ✅ documented (`02` §6) |
 
-- **Conformance/TCK**: landed as the abstract suite above (16 scenarios × local/redis) plus the two chaos cases and 6 local-only additions; fault-injection depth (Sentinel failover timing, split-brain) remains open; known gaps pinned by tests: mapper exceptions swallowed in chain continuation hooks, drain pausing queued work, local direct-payload bypassing payload-size caps;
-- **Real K8s cluster**: spawn/list/stop verified only for build and mapping with a fake, never connected to a real API server;
-- **Chaos windows**: Redis primary-replica failover, network partition, reclaim timing after a worker is kill -9'd (`08` acceptance checklist §6);
-- **Performance baseline**: throughput and join latency (the load-test threshold of `13` §9, including guard-strategy verification);
-- New tests for next-version features will be scheduled with the features themselves (routing, outbox, DLQ consume/replay, PER_TASK signaling, etc.).
+## 4. Chain / pipeline acceptance — `docs/12` §14 (core chain; `pipeline` module itself is a skeleton)
 
-> Note (2026-12): integration tests formerly in the `demo` module (`FeatureIntegrationTest`, `RoutedIntegrationTest`) now live in `conformance`; this document moved from `docs/14-integration-tests.md` to `conformance/14-integration-tests.md` accordingly.
+| # | Scenario | Status |
+|---|---|---|
+| P1 | Single chain runs all stages, root settles exactly once | ✅ `ChainedEngineTest` (3-stage across engines) |
+| P2 | Handler crashes after apply, before ack → next stage not re-dispatched | ✅ `ChainedEngineTest#crashAfterApplyBeforeAckDoesNotRedispatchNextStage` |
+| P3 | Mapper throws → chain converges per failure policy, current stage dead-lettered | ✅ fixed (mapper failure = fatal stage failure via onOutboxSuccess propagation; `mapperThrowsConvergesViaFailureEdgeAndDeadLetters`) |
+| P4 | Fan-out 0 / 1 / n | ✅ (empty expansion, single-next, 1:N tests) |
+| P5 | Fan-out exceeding `maxFanOut` | ✅ `fanOutExceedingMaxFanOutFailsAsMapperFailureWithoutPartialDispatch` (no partial dispatch) |
+| P6 | Whole-chain timeout; root cancel (incl. while running) | ✅ `wholeChainJoinTimeoutReportsPartialStageTrail`, `rootCancelWhileDownstreamRunningStopsNextStage` |
+| P7 | Stage-internal retry does not re-advance cursor; late success from old attempt fenced | ✅ `stageRetryDoesNotDuplicateNextStageDispatch`, `stageLateSuccessAfterCrashAckLossIsFenced` |
+| P8 | Integrated builder and pre-built Stage builders produce identical results | ✅ `integratedAndPrebuiltBuildersProduceIdenticalResults` |
+| P9 | Cross-service mode: redelivered `TransitionEvent` executes once | 🚫 phase two (pipeline module skeleton) |
+
+## 5. Lifecycle, outbox, compensation — `docs/09`, `docs/10`
+
+| # | Point | Status |
+|---|---|---|
+| L1 | Hook order (engine→type, afterExecute unwind), beforeExecute failure fails task | ✅ `LifecycleChainTest` (unit) |
+| L2 | Terminal hook failure isolation (notification hooks) | ✅ `LifecycleChainTest`, `throwingLifecycleHookDoesNotChangeTerminalState` |
+| L3 | Outbox entries atomic with terminal plan; retry-attempt entries discarded, exactly-once at terminal | ✅ `OutboxTest`, TCK outbox case |
+| L4 | Compensation-as-task dispatch on final failure (outbox-atomic via `onOutboxFailure`) | ✅ `compensationDispatchedOnFinalFailureExactlyOnce` |
+| L5 | Compensation idempotent under duplicate delivery (business-state check + original-taskId key) | ✅ `compensationIdempotentUnderDuplicateDelivery` |
+| L6 | Compensation failure → DLQ, no infinite recursion | ✅ `compensationFailureDeadLettersWithoutRecursion` |
+| L7 | Rollback on cancellation (`09` §6) | ✅ `cancellationTriggersIdempotentRollback` (cooperative token → handler rollback, exactly once) |
+| L8 | Batch-level compensation from parent catch (`09` §7) | ✅ `parentBatchFailureDispatchesIdempotentCompensation` (deterministic key + ledger guard) |
+| L9 | `withCompensation` atomic API (`09` §5.2) | 🚫 pending design decision |
+
+## 6. Routing, workers, platform
+
+| # | Point | Status |
+|---|---|---|
+| R1 | RoutedEngine: rule hit, fallback, explain-without-submit, decision persisted (Redis ledger), duplicate ruleId, predicate exception aborts submit | ✅ IT-06 + `RoutedEngineTest` (core & task-local) |
+| R2 | Worker spawn modes: EAGER pre-pull, LAZY PERMANENT reuse, LAZY ONESHOT per-task exit, explicit `requestWorker` bootstrap | ✅ `WorkerPullBehaviorTest` |
+| R3 | Spring Boot autoconfiguration assembles manager/engine and executes calls | ✅ `TaskEngineAutoConfigurationTest` |
+| R4 | Actuator health/metrics (submitted/completed/retried/DLQ counters & gauges) | ✅ `ActuatorObservabilityTest`, `TaskEnginePropertiesAndMetricsTest` |
+| R5 | Admin endpoint read views + auto-configuration (present/absent manager) | ✅ `TaskEngineAdminEndpointTest`, `…ExtraTest` |
+| R6 | Real HTTP exposure of actuator endpoints end-to-end | 🟡 endpoint logic tested without a web server |
+| R7 | Codec: JSON/CBOR round trips, unicode/nested/edge values, malformed/wrong-type decode | ✅ `JacksonCodecTest`, `JacksonCodecEdgeCasesTest` |
+| R8 | K8s worker backend with fake JobApi (spawn shape, exact stop, list/stats) | ✅ `K8sWorkerBackendOpsTest`, `K8sConfigAndOpsExtraTest` |
+| R9 | Real K8s cluster spawn/list/stop | 🟡 `K8sRealClusterSmokeTest` (env-gated, skipped by default) |
+
+## 7. Performance baseline — `docs/04` §1.3, `docs/13` §9
+
+| # | Point | Status |
+|---|---|---|
+| B1 | Benchmark harness (submit/join throughput vs concurrency, fork sizes 1k/10k) | ✅ `EngineBenchmark` (manual main; smoke test only in CI) |
+| B2 | Large-fork completion at scale | 🟡 local 20k-fork completion test (`largeForkCompletesAtScale`, ~8.4s); 100k remains benchmark-only |
+| B3 | Redis round-trips per task (claim+start+finish+ack target) | ❌ not asserted |
+| B4 | Payload-size impact on throughput; join wakeup latency (pub/sub vs poll) | ❌ |
+| B5 | Regression thresholds (incl. known Redis concurrency≥4 join degradation from `13` §9) | ❌ |
+
+## 8. Blocked / not in v2.0
+
+| Item | Reason |
+|---|---|
+| JDBC adapter test suite | `docs/11` is a draft; no implementation |
+| `pipeline` module behaviors beyond core chain | skeleton package only |
+| Structured child-fork `link` (C16) | extension deferred (`01` §3.6) |
+| PER_TASK subscribe side (`submitTracked`) | deferred (`UnsupportedOperationException`) |
+| DLQ replay/discard operations | next version (`04` §3.4) |
+| `withCompensation` atomic API (L9) | pending decision (`09` §5.2/§10) |
+| Cross-service pipeline mode (P9) | phase two (`12` §10) |
+
+## Appendix: test inventory by module (declared `src/test` methods)
+
+| Module | Classes (count) |
+|---|---|
+| core (76) | `LedgerPolicyTest` 8 · `LedgerPolicyEdgeTest` 8 · `RetryPolicyTest` 5 · `EngineConfigTest` 5 · `HandlerRegistryTest` 4 · `LifecycleChainTest` 3 · `ModelValuesTest` 8 · `ApiValuesTest` 11 · `RoutedEngineTest` 10 · `ChainValidationTest` 7 · `SpiHelpersTest` 7 |
+| task-local (72) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
+| task-redis (15) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
+| worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
+| worker-k8s (10) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sRealClusterSmokeTest` 1 (env-gated) |
+| codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
+| spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
+| admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
+| conformance (declared 19 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest`/`WorkerReconcileIntegrationTest` (in-progress additions by parallel work) |
+| demo (10) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
+| pipeline (1) | `PackageSmokeTest` 1 |
+
+> History: the feature-matrix/chaos/chain tests lived in `demo` until 2026-12 and
+> were moved to `conformance` together with this document.
