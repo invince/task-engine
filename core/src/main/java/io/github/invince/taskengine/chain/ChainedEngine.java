@@ -315,7 +315,7 @@ public final class ChainedEngine implements TaskEngine {
             int nestedPending = 0;
             var ownerEngines = new java.util.HashSet<TaskEngine>(forkEngines.values());
             for (TaskEngine engine : distinctEngines()) {
-                nestedPending += engine.pollOutboxEntries(64).size();
+                nestedPending += pollAllOutbox(engine).size();
                 if (!ownerEngines.contains(engine)) {
                     var broker = engine.status().broker();
                     nestedPending += broker.ready() + broker.inFlight();
@@ -518,12 +518,31 @@ public final class ChainedEngine implements TaskEngine {
     }
 
     private boolean hasPendingChainEntries(String chainId) {
-        for (TaskEngine engine : stageEngines.values()) {
-            for (var entry : engine.pollOutboxEntries(64)) {
-                if (chainId.equals(entry.chainId())) return true;
-            }
+        return hasPendingChainEntries(stageEngines.values(), chainId);
+    }
+
+    /**
+     * Polls with exponentially growing limits until the pending list is
+     * exhausted: {@code pollOutboxEntries(limit)} only returns a prefix, so
+     * a fixed window misses entries beyond it (join could then report the
+     * chain complete while its continuation sits deeper in the outbox).
+     */
+    static boolean hasPendingChainEntries(Iterable<TaskEngine> engines, String chainId) {
+        for (TaskEngine engine : engines) {
+            if (!pollAllOutbox(engine).stream().anyMatch(e -> chainId.equals(e.chainId()))) continue;
+            return true;
         }
         return false;
+    }
+
+    /** All currently pending outbox entries of an engine (exponential-limit drain). */
+    static java.util.List<io.github.invince.taskengine.model.OutboxEntry> pollAllOutbox(TaskEngine engine) {
+        int limit = 64;
+        while (true) {
+            var batch = engine.pollOutboxEntries(limit);
+            if (batch.size() < limit) return batch;
+            limit *= 2;
+        }
     }
 
     private static boolean isTerminal(ForkState state) {

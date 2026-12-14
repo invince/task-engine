@@ -50,6 +50,25 @@ class ChainValidationTest {
 
     private TaskType<String,String> type(String id){ return TaskType.of(id, String.class, String.class, (in,c)->in); }
 
+    @Test void hasPendingChainEntriesSeesBeyondFirstWindow() {
+        // Regression: pollOutboxEntries(limit) returns only a prefix; a fixed
+        // 64-entry window missed this chain's continuation at index 199, so
+        // join could report completion while downstream work was pending.
+        var entries = new ArrayList<OutboxEntry>();
+        for (int i = 0; i < 200; i++) {
+            entries.add(new OutboxEntry("e" + i, TaskId.of("t" + i), ForkId.of("f"), "x.y", "p",
+                    Instant.now(), i == 199 ? "target-chain" : "other-chain"));
+        }
+        var eng = new FakeEngine("q") {
+            @Override public List<OutboxEntry> pollOutboxEntries(int limit) {
+                return entries.subList(0, Math.min(limit, entries.size()));
+            }
+        };
+        assertTrue(ChainedEngine.hasPendingChainEntries(List.of(eng), "target-chain"));
+        assertFalse(ChainedEngine.hasPendingChainEntries(List.of(eng), "absent-chain"));
+        assertEquals(200, ChainedEngine.pollAllOutbox(eng).size());
+    }
+
     @Test void nextEdgeExactlyOneMapper() {
         var eng = new FakeEngine("q"); var t = type("a.b");
         var m = NextEdge.main(eng, t, x -> x);

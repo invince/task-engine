@@ -42,6 +42,11 @@ public interface ForkLedger {
     void link(ForkId parent, ForkId child);
 
     ForkSnapshot snapshot(ForkId fork);
+
+    /** Projected snapshot (forkOnly for pollers that only need head fields). */
+    default ForkSnapshot snapshot(ForkId fork, io.github.invince.taskengine.model.SnapshotProjection projection) {
+        return snapshot(fork);
+    }
     List<EncodedResult> results(ForkId fork, long afterSequence, int limit);
     Subscription subscribe(ForkId fork, Runnable onSettled);
 

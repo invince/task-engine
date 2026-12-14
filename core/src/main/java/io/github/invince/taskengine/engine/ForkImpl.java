@@ -120,7 +120,13 @@ final class ForkImpl<R> implements Fork<R> {
         ensureCreated();
         long deadline = started + timeout.toNanos();
         while (true) {
-            ForkSnapshot snap = engine.ledger().snapshot(forkId);
+            // Poll head fields only (forkOnly projection): a full snapshot
+            // re-reads every task record per poll, which at 5-10ms intervals
+            // on large forks saturates the backend and starves workers
+            // (the Redis concurrency>=4 join degradation, docs/13 §9).
+            // The full snapshot is read once, only when returning.
+            ForkSnapshot snap = engine.ledger().snapshot(forkId,
+                    io.github.invince.taskengine.model.SnapshotProjection.forkOnly());
             boolean terminal = snap.state() == ForkState.DONE || snap.state() == ForkState.CANCELLED
                     || snap.state() == ForkState.EXPIRED;
             boolean failFast = opts.failureMode() == JoinOptions.FailureMode.FAIL_FAST && snap.failed() > 0;
@@ -132,10 +138,12 @@ final class ForkImpl<R> implements Fork<R> {
                     case EXPIRED -> JoinState.EXPIRED;
                     default -> JoinState.COMPLETED_WITH_FAILURES;
                 };
-                return buildResult(snap, state, Duration.ofNanos(System.nanoTime() - started));
+                return buildResult(engine.ledger().snapshot(forkId), state,
+                        Duration.ofNanos(System.nanoTime() - started));
             }
             if (System.nanoTime() >= deadline) {
-                return buildResult(snap, JoinState.TIMED_OUT, Duration.ofNanos(System.nanoTime() - started));
+                return buildResult(engine.ledger().snapshot(forkId), JoinState.TIMED_OUT,
+                        Duration.ofNanos(System.nanoTime() - started));
             }
             sleepQuietly(engine.config().joinPollInterval());
         }

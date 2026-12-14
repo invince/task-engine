@@ -134,7 +134,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | B2 | Large-fork completion at scale | 🟡 local 20k-fork completion test (`largeForkCompletesAtScale`, ~8.4s); 100k remains benchmark-only |
 | B3 | Redis round-trips per task (claim+start+finish+ack target) | ❌ not asserted |
 | B4 | Payload-size impact on throughput; join wakeup latency (pub/sub vs poll) | ❌ |
-| B5 | Regression thresholds (incl. known Redis concurrency≥4 join degradation from `13` §9) | ❌ |
+| B5 | Regression thresholds (incl. known Redis concurrency≥4 join degradation from `13` §9) | 🟡 loose gate set (`EnginePerfGateTest`: Redis conc4/500 <90s, local 10k <30s); tighten after root-causing the degradation |
 
 ## 8. Blocked / not in v2.0
 
@@ -152,17 +152,17 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 
 | Module | Classes (count) |
 |---|---|
-| core (76) | `LedgerPolicyTest` 8 · `LedgerPolicyEdgeTest` 8 · `RetryPolicyTest` 5 · `EngineConfigTest` 5 · `HandlerRegistryTest` 4 · `LifecycleChainTest` 3 · `ModelValuesTest` 8 · `ApiValuesTest` 11 · `RoutedEngineTest` 10 · `ChainValidationTest` 7 · `SpiHelpersTest` 7 |
-| task-local (72) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
-| task-redis (15) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
+| core (80) | `LedgerPolicyTest` 8 · `LedgerPolicyEdgeTest` 8 · `RetryPolicyTest` 5 · `EngineConfigTest` 5 · `HandlerRegistryTest` 4 · `LifecycleChainTest` 3 · `ModelValuesTest` 8 · `ApiValuesTest` 11 · `RoutedEngineTest` 10 · `ChainValidationTest` 7 · `SpiHelpersTest` 7 |
+| task-local (73) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
+| task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
 | worker-k8s (13) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4 (fake-API unit tests; real-cluster tests moved to integration-tests) |
 | integration-tests (21, env-gated) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 15 + `RedisK8sIntegrationTest` 5 (Redis+K8s end-to-end) |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 19 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest`/`WorkerReconcileIntegrationTest` (in-progress additions by parallel work) |
-| demo (10) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
+| conformance (declared 23 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest`/`WorkerReconcileIntegrationTest` (in-progress additions by parallel work) |
+| demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
 | pipeline (1) | `PackageSmokeTest` 1 |
 
 > History: the feature-matrix/chaos/chain tests lived in `demo` until 2026-12 and

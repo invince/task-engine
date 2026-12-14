@@ -181,6 +181,11 @@ final class StandardForkLedger implements ForkLedger {
     }
 
     @Override
+    public ForkSnapshot snapshot(ForkId fork, io.github.invince.taskengine.model.SnapshotProjection projection) {
+        return ops.snapshot(fork, projection);
+    }
+
+    @Override
     public List<EncodedResult> results(ForkId fork, long afterSequence, int limit) {
         return ops.results(fork, afterSequence, limit);
     }

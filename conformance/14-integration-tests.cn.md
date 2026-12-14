@@ -11,7 +11,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcont
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-总计（2026-12）：**`src/test` 下声明 245 个测试方法**，另有 **24 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
+总计（2026-12）：**`src/test` 下声明 275 个测试方法**，另有 **24 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
 ## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
@@ -21,7 +21,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 |---|---|---|---|---|
 | C1 | 空 fork seal 后立即 DONE | 08 A2/I5 | ✅ | TCK seal/join |
 | C2 | 单任务/批量 submit-join，结果按 sequence 排序 | 04、08 I4 | ✅ | TCK `submitJoinReturnsResultsInSubmitOrder` |
-| C3 | 多 waiter 并发 join，结果一致、无丢唤醒 | 08 A15/I7 | ✅ local · 🟡 redis | `LocalConformanceTest#multipleWaitersGetConsistentResults`（待提升 TCK） |
+| C3 | 多 waiter 并发 join，结果一致、无丢唤醒 | 08 A15/I7 | ✅ | TCK `multipleWaitersGetConsistentResults`（Abstract 双后端） |
 | C4 | 重复 join 结果不变 | 01 §7 | ✅ | fencing 重 join、drain 测试 |
 | C5 | 超时后再次 join 拿到最终结果 | 04 | ✅ local | `joinAfterTimeoutReturnsFinalResults` |
 | C6 | seal 与 submit 竞态：至多一方赢、已接受任务不丢 | 08 A2 | ✅ | TCK `sealRacingSubmitNeverLosesAcceptedTask` |
@@ -128,7 +128,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | B2 | 大 fork 完成性 | 🟡 local 20k 已测（`largeForkCompletesAtScale`）；100k 仍仅 benchmark |
 | B3 | Redis 每任务 round trip 数（claim+start+finish+ack 目标） | ❌ 未断言 |
 | B4 | payload 大小对吞吐影响；join 唤醒延迟（pub/sub vs poll） | ❌ |
-| B5 | 回归门槛（SI 含 `13` §9 记录的 Redis 并发≥4 join 退化） | ❌ |
+| B5 | 回归门槛（SI 含 `13` §9 记录的 Redis 并发≥4 join 退化） | 🟡 已设宽松门（`EnginePerfGateTest`：Redis conc4/500 <90s、local 10k <30s），退化根因待定位后收紧 |
 
 ## 8. 阻塞 / 不在 v2.0
 
@@ -146,17 +146,17 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 
 | 模块 | 测试类（数量） |
 |---|---|
-| core (76) | `LedgerPolicyTest` 8 · `LedgerPolicyEdgeTest` 8 · `RetryPolicyTest` 5 · `EngineConfigTest` 5 · `HandlerRegistryTest` 4 · `LifecycleChainTest` 3 · `ModelValuesTest` 8 · `ApiValuesTest` 11 · `RoutedEngineTest` 10 · `ChainValidationTest` 7 · `SpiHelpersTest` 7 |
-| task-local (72) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
-| task-redis (15) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
+| core (80) | `LedgerPolicyTest` 8 · `LedgerPolicyEdgeTest` 8 · `RetryPolicyTest` 5 · `EngineConfigTest` 5 · `HandlerRegistryTest` 4 · `LifecycleChainTest` 3 · `ModelValuesTest` 8 · `ApiValuesTest` 11 · `RoutedEngineTest` 10 · `ChainValidationTest` 7 · `SpiHelpersTest` 7 |
+| task-local (73) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
+| task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
 | worker-k8s (13) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4（假 API 单测；真集群测试已移入 integration-tests） |
 | integration-tests (21，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 15 + `RedisK8sIntegrationTest` 5（Redis+K8s 端到端） |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 19 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest`/`WorkerReconcileIntegrationTest` (in-progress additions by parallel work) |
-| demo (10) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
+| conformance (declared 23 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 3 · `EnginePerfGateTest` 2 |
+| demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
 | pipeline (1) | `PackageSmokeTest` 1 |
 
 > 沿革：feature 矩阵/混沌/链式测试 2026-12 前位于 `demo`，现已随本文档迁入 `conformance`。
