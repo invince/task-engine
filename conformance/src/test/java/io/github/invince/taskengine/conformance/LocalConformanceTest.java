@@ -127,7 +127,9 @@ class LocalConformanceTest extends AbstractEngineConformanceTest {
         fork.submit(sized, "ok");
         fork.seal();
         var joined = fork.join(Duration.ofSeconds(15));
-        assertEquals(List.of("ok"), joined.results().stream().map(r -> r.value()).toList());
+        assertEquals(List.of("ok"), joined.results().stream().map(r -> r.value()).toList(),
+                "joined state=" + joined.state() + " results=" + joined.results() + " failures=" + joined.failures()
+                        + " dlq=" + engine.listDeadLetters(10));
         assertEquals(1, joined.failures().size(), "oversized result must fail: " + joined);
         assertEquals(1, engine.listDeadLetters(10).size());
     }
