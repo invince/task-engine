@@ -155,7 +155,7 @@ Fork<Loaded> fork = producer.fork(ForkOptions.defaults("batch-42"));
 | [docs/12-pipeline-and-chain.md](docs/12-pipeline-and-chain.cn.md) | 可选 pipeline 模块：stage 链、异构/同类型 builder、原子 continuation、跨服务二期 |
 | [docs/13-high-concurrency.md](docs/13-high-concurrency.cn.md) | 高并发：单 fork 锁、投影读、version/guard、Redis 负载、chunk 与压测门槛 |
 | [conformance/14-integration-tests.md](conformance/14-integration-tests.cn.md) | 测试清单：已测 feature × 后端 × 用例与待补覆盖 |
-| [conformance/15-k8s-integration-tests.md](conformance/15-k8s-integration-tests.cn.md) | K8s 真集群集成用例（12）与未覆盖项 |
+| [worker/worker-k8s/k8s-integration-tests.cn.md](worker/worker-k8s/k8s-integration-tests.cn.md) | K8s 真集群集成用例（12）与未覆盖项 |
 
 ## 7. 非目标
 

@@ -1,8 +1,8 @@
-# 15 · K8s 真集群集成测试清单
+# K8s 真集群集成测试清单
 
 > 记录 `worker-k8s` 模块在真实集群（k3d/k3s）上已测的 case。测试代码在
 > `worker/worker-k8s/src/test/java/io/github/invince/taskengine/worker/k8s/`，
-> 不在 conformance 模块（本文只是清单登记，见 `14-integration-tests.cn.md` §6 R8/R9）。
+> 不在 conformance 模块（登记于 `../../conformance/14-integration-tests.cn.md` §6 R8/R9）。
 > 全部用例由环境变量 `TASKENGINE_K8S_SMOKE=true` 门控，默认 `mvn test` 跳过。
 
 ## 运行方式

@@ -1,9 +1,9 @@
-# 15 · K8s real-cluster integration test inventory
+# K8s real-cluster integration test inventory
 
 > Cases verified against a real cluster (k3d/k3s) for the `worker-k8s` module.
 > Test code lives in `worker/worker-k8s/src/test/java/io/github/invince/taskengine/worker/k8s/`,
-> not in the conformance module (this is only the registry; see
-> `14-integration-tests.md` §6 R8/R9). All cases are gated by
+> not in the conformance module (registered in
+> `../../conformance/14-integration-tests.md` §6 R8/R9). All cases are gated by
 > `TASKENGINE_K8S_SMOKE=true` and skipped by default `mvn test`.
 
 ## Running
