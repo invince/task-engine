@@ -59,6 +59,12 @@ final class WorkerSupervisor {
                 int target = engine.config().maxSlots() < 0 ? 0 : engine.config().maxSlots();
                 for (int i = 0; i < target; i++) spawnOneLocked(engine.config().defaultWorkerKind());
             }
+        } else {
+            // LAZY engines also meet pre-existing queued/pending work at
+            // start (submitted while down, by another process, or left in
+            // the PEL by a dead consumer) — demand must be evaluated here,
+            // not only on later submits.
+            evaluateDemand();
         }
     }
 
@@ -72,10 +78,13 @@ final class WorkerSupervisor {
         long desired;
         if (engine.config().spawnMode() == SpawnMode.EAGER) {
             desired = cap < 0 ? slots.size() : cap;
-        } else if (ready == 0) {
+        } else if (ready == 0 && (status == null || status.inFlight() == 0)) {
             desired = kind == WorkerKind.PERMANENT ? slots.size() : 0;
         } else {
-            desired = ready + inFlight;
+            // Broker-side pending (PEL entries owned by dead/foreign
+            // consumers) also represents demand: a worker must exist to
+            // reclaim it even when nothing is merely "ready".
+            desired = ready + Math.max(inFlight, status == null ? 0 : status.inFlight());
         }
         if (cap >= 0) desired = Math.min(desired, cap);
         int deficit = (int) Math.min(Integer.MAX_VALUE, Math.max(0, desired - slots.size()));
@@ -184,7 +193,14 @@ final class WorkerSupervisor {
     }
 
     synchronized void reconcile() {
-        if (retiring || stopping || slots.isEmpty()) return;
+        if (retiring || stopping) return;
+        if (slots.isEmpty()) {
+            // No slots tracked: still periodically discover work submitted
+            // by other processes / left in the PEL (LAZY engines would
+            // otherwise never spawn a first worker).
+            evaluateDemandLockedInternal();
+            return;
+        }
         List<WorkerInfo> live;
         try {
             live = workerOps.list(new WorkerQuery(engine.config().queue(), null));
