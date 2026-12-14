@@ -17,8 +17,9 @@ TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-CI：`.github/workflows/k8s-integration.yml`（可手动 `workflow_dispatch`，CI 以
-`workflow_call` 调用）。12-case 版本实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
+手动 workflow：`.github/workflows/k8s-integration.yml`（`workflow_dispatch`）。
+刻意不进常规 CI（`ci.yml` 不调用），需要时手动触发或本地按上文跑。
+12-case 版本曾在 CI 实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
 ## 已测 case（16）
 

@@ -17,8 +17,10 @@ TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-CI: `.github/workflows/k8s-integration.yml` (manual `workflow_dispatch`, or
-`workflow_call` from CI). The 12-case version measured ~65s (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
+Manual workflow: `.github/workflows/k8s-integration.yml` (`workflow_dispatch`).
+Intentionally not part of regular CI (`ci.yml` does not call it); trigger
+manually or run locally as above. The 12-case version measured ~65s in CI
+(run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
 ## Tested cases (16)
 

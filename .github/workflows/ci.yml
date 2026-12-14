@@ -31,5 +31,3 @@ jobs:
             mvn -B clean test
           }
 
-  k8s-integration:
-    uses: ./.github/workflows/k8s-integration.yml

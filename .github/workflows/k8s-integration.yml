@@ -1,7 +1,8 @@
 name: K8s Integration
 
 # Real-cluster (k3d) tests, gated by TASKENGINE_K8S_SMOKE=true in the test code.
-# Runnable manually (workflow_dispatch) or from CI via workflow_call.
+# Manual-only (workflow_dispatch); intentionally not wired into ci.yml.
+# workflow_call kept so it can be re-enabled from CI in one line.
 # To add more real-cluster tests: name them *IntegrationTest (or K8sRealCluster*)
 # in worker/worker-k8s and gate them the same way; they are picked up below.
 on:
