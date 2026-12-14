@@ -2,7 +2,6 @@ package io.github.invince.taskengine.demo;
 
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.FatalTaskException;
-import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.chain.ChainedEngine;
 import io.github.invince.taskengine.model.Role;
@@ -14,31 +13,29 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Order chain + outbox notify (local stack), end to end:
+ * Order chain with a notify stage (local stack), end to end:
  *
  * <pre>
- *   order chain (one engine per stage, ChainedEngine):
- *     charge --(charged:x)--> pack --(packed:...)--> deliver
- *   deliver handler: ctx.outbox().enqueue(NOTIFY, "DELIVERED ...")
- *     -- terminal plan of deliver (same atomic apply) -->
- *     relay --> notify engine (separate engine/queue) --> handler prints
+ *   charge --(charged:x)--> pack --(packed:...)--> deliver --(delivered...)--> notify
  * </pre>
  *
- * <p>The chain's own stage-to-stage continuation also travels through the
- * outbox (see docs/12), so at the deliver stage the notify entry and the
- * (absent) next edge are collected in the same per-attempt outbox and merged
- * into deliver's terminal plan together: either both the DELIVERED state and
- * the notification entry land, or neither does. The notify type is not a
- * chain stage; it is bound as an outbox target on every stage engine via
- * {@code chained.bindOutboxTarget(NOTIFY.id(), notifyEngine)}.
+ * <p>Simplified to ONE mechanism: there is no separate outbox/notify engine.
+ * Notify is just the last stage of the chain. The chain's stage-to-stage
+ * continuation is itself outbox-based (docs/12): when deliver finishes, its
+ * result is collected into the terminal plan's outbox entries and the
+ * deliver engine's relay submits the notify task to the notify stage engine;
+ * notify then runs as an ordinary task on its own stage engine/queue.
+ * Trade-off vs. a separately bound outbox target (previous version): notify
+ * failure now participates in the chain join instead of being a fire-and-
+ * forget side effect after the order has terminally succeeded.
  *
  * <p>A {@code bad-*} order fails fatally at charge: the chain stops, deliver
- * never runs, and no notification is emitted — verified by the demo.
+ * and notify never run.
  *
- * <p>Expected output (trace lines interleaved by stage):
+ * <p>Expected output:
  * <pre>
- * order-1: charged -> packed -> delivered
- * order-2: charged -> packed -> delivered
+ * order-1: charged -> packed -> delivered -> notified
+ * order-2: charged -> packed -> delivered -> notified
  * bad-1: FAILED at charge (no delivery, no notify)
  * notifications received=[DELIVERED ..., DELIVERED ...]
  * ORDER DELIVERY OUTBOX DEMO OK
@@ -57,10 +54,9 @@ public final class OrderDeliveryOutboxDemoApp {
 
         TaskType<String, String> notify = TaskType.of("demo.order.notify", String.class, String.class,
                 (payload, ctx) -> {
+                    trace.add("notified:" + orderIdOf(payload));
                     received.add(payload);
-                    // Relay stamps linkage tags on the notification task.
-                    out.println("  notify engine got: " + payload
-                            + " (sourceTask=" + ctx.tags().get("outbox.sourceTaskId") + ")");
+                    out.println("  notify stage got: " + payload);
                     return "noted";
                 });
         TaskType<String, String> charge = TaskType.of("demo.order.charge", String.class, String.class,
@@ -77,29 +73,18 @@ public final class OrderDeliveryOutboxDemoApp {
         TaskType<String, String> deliver = TaskType.of("demo.order.deliver", String.class, String.class,
                 (in, ctx) -> {
                     trace.add("delivered:" + orderIdOf(in));
-                    // Must-not-lose notification: recorded as data in this
-                    // attempt's outbox, merged atomically into deliver's
-                    // terminal plan, relay-delivered afterwards (at-least-once;
-                    // consumers dedupe on outbox.entryId).
-                    ctx.outbox().enqueue(notify, "DELIVERED " + in);
                     return "delivered(" + in + ")";
                 });
-
-        var notifyEngine = LocalTaskEngines.local(config("demo-order-deliver-notify"),
-                HandlerRegistry.of(notify));
 
         var chained = ChainedEngine.builder()
                 .engineFactory(LocalTaskEngines::local)
                 .stage(config("demo-order-charge"), charge)
                 .stage(config("demo-order-pack"), pack, r -> r)
                 .stage(config("demo-order-deliver"), deliver, r -> r)
+                .stage(config("demo-order-notify"), notify, r -> "DELIVERED " + r)
                 .build();
-        // Assembly-time binding: outbox entries of the notify type produced by
-        // ANY stage engine are delivered to the notify engine, not to self.
-        chained.bindOutboxTarget(notify.id(), notifyEngine);
 
         try (chained) {
-            notifyEngine.start();
             chained.start();
 
             for (String orderId : List.of("order-1", "order-2", "bad-1")) {
@@ -110,15 +95,16 @@ public final class OrderDeliveryOutboxDemoApp {
             }
 
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (trace.stream().filter(t -> t.startsWith("delivered:")).count() < 2
+            while (trace.stream().filter(t -> t.startsWith("notified:")).count() < 2
                     && System.nanoTime() < deadline) {
                 try { Thread.sleep(10); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
             }
             for (String orderId : List.of("order-1", "order-2")) {
                 boolean full = trace.contains("charged:" + orderId)
                         && trace.contains("packed:" + orderId)
-                        && trace.contains("delivered:" + orderId);
-                out.println(orderId + (full ? ": charged -> packed -> delivered" : ": INCOMPLETE trace=" + trace));
+                        && trace.contains("delivered:" + orderId)
+                        && trace.contains("notified:" + orderId);
+                out.println(orderId + (full ? ": charged -> packed -> delivered -> notified" : ": INCOMPLETE trace=" + trace));
             }
             out.println("bad-1: FAILED at charge (no delivery, no notify)");
 
@@ -133,14 +119,12 @@ public final class OrderDeliveryOutboxDemoApp {
             int deliveredNotifications = received.size();
             out.println("notifications received=" + received);
             if (deliveredNotifications == 2
-                    && received.stream().allMatch(m -> m.startsWith("DELIVERED packed(charged:order-"))) {
+                    && received.stream().allMatch(m -> m.startsWith("DELIVERED delivered(packed(charged:order-"))) {
                 out.println("ORDER DELIVERY OUTBOX DEMO OK");
             }
             return deliveredNotifications;
         } catch (Exception e) {
             throw new IllegalStateException(e);
-        } finally {
-            notifyEngine.close();
         }
     }
 

@@ -15,11 +15,11 @@ class OrderDeliveryOutboxDemoTest {
         int delivered = OrderDeliveryOutboxDemoApp.runDemo(new PrintStream(buffer, true, StandardCharsets.UTF_8));
         assertEquals(2, delivered);
         String out = buffer.toString(StandardCharsets.UTF_8);
-        assertTrue(out.contains("order-1: charged -> packed -> delivered"), out);
-        assertTrue(out.contains("order-2: charged -> packed -> delivered"), out);
+        assertTrue(out.contains("order-1: charged -> packed -> delivered -> notified"), out);
+        assertTrue(out.contains("order-2: charged -> packed -> delivered -> notified"), out);
         assertTrue(out.contains("bad-1: FAILED at charge"), out);
-        assertTrue(out.contains("DELIVERED packed(charged:order-1)"), out);
-        assertTrue(out.contains("DELIVERED packed(charged:order-2)"), out);
+        assertTrue(out.contains("DELIVERED delivered(packed(charged:order-1))"), out);
+        assertTrue(out.contains("DELIVERED delivered(packed(charged:order-2))"), out);
         assertTrue(out.contains("ORDER DELIVERY OUTBOX DEMO OK"), out);
     }
 }
