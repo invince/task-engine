@@ -31,10 +31,12 @@ import io.github.invince.taskengine.model.WorkerKind;
 import io.github.invince.taskengine.lifecycle.TaskLifecycle;
 import io.github.invince.taskengine.lifecycle.MonitorLifecycle;
 import io.github.invince.taskengine.spi.MonitorBackendOps;
+import io.github.invince.taskengine.spi.MonitorEvent;
 import io.github.invince.taskengine.spi.MonitorQuery;
 import io.github.invince.taskengine.spi.MonitorSnapshot;
 import io.github.invince.taskengine.spi.NoOpMonitorBackendOps;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
@@ -106,7 +108,7 @@ public final class EngineImpl implements TaskEngine {
     }
 
     /** Recent monitor events for this engine's queue, newest first. */
-    public java.util.List<io.github.invince.taskengine.spi.MonitorEvent> monitorEvents(MonitorQuery query) {
+    public List<MonitorEvent> monitorEvents(MonitorQuery query) {
         var q = query.queue() == null ? new MonitorQuery(config.queue(), query.typeId(), query.kind(), query.since(), query.limit()) : query;
         return monitorOps().list(q);
     }
@@ -193,7 +195,7 @@ public final class EngineImpl implements TaskEngine {
         List<TaskLifecycle> hooks = engineHooks;
         MonitorBackendOps monitorOps = backend.monitorOps();
         if (monitorOps != null && !(monitorOps instanceof NoOpMonitorBackendOps)) {
-            hooks = new java.util.ArrayList<>();
+            hooks = new ArrayList<>();
             hooks.add(new MonitorLifecycle(monitorOps, config.queue()));
             hooks.addAll(engineHooks);
         }

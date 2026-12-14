@@ -8,6 +8,8 @@ import io.github.invince.taskengine.model.BrokerStatus;
 import io.github.invince.taskengine.model.StopMode;
 import io.github.invince.taskengine.spi.WorkerBackendOps;
 import io.github.invince.taskengine.spi.WorkerHandle;
+import io.github.invince.taskengine.spi.WorkerInfo;
+import io.github.invince.taskengine.spi.WorkerQuery;
 import io.github.invince.taskengine.model.WorkerKind;
 import io.github.invince.taskengine.spi.WorkerSpec;
 import java.util.ArrayList;
@@ -183,9 +185,9 @@ final class WorkerSupervisor {
 
     synchronized void reconcile() {
         if (retiring || stopping || slots.isEmpty()) return;
-        List<io.github.invince.taskengine.spi.WorkerInfo> live;
+        List<WorkerInfo> live;
         try {
-            live = workerOps.list(new io.github.invince.taskengine.spi.WorkerQuery(engine.config().queue(), null));
+            live = workerOps.list(new WorkerQuery(engine.config().queue(), null));
         } catch (RuntimeException e) {
             log.debug("worker list failed during reconcile queue={}", engine.config().queue(), e);
             return;
