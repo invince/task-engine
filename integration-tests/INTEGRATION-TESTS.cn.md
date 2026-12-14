@@ -1,9 +1,9 @@
 # K8s 真集群集成测试清单
 
-> 记录 `worker-k8s` 模块在真实集群（k3d/k3s）上已测的 case。测试代码在
-> `worker/worker-k8s/src/test/java/io/github/invince/taskengine/worker/k8s/`，
+> 记录 `integration-tests` 模块在真实集群（k3d/k3s）上已测的 case。测试代码在
+> `integration-tests/src/test/java/io/github/invince/taskengine/integration/k8s/`，
 > 不在 conformance 模块（登记于 `../../conformance/14-integration-tests.cn.md` §6 R8/R9）。
-> 全部用例由环境变量 `TASKENGINE_K8S_SMOKE=true` 门控，默认 `mvn test` 跳过。
+> K8s 用例由 `TASKENGINE_K8S_SMOKE=true` 门控，Redis+K8s 端到端另需 `TASKENGINE_K8S_E2E=true`；默认 `mvn test` 全跳过。
 
 ## 运行方式
 
@@ -11,9 +11,13 @@
 # 本地：装 k3d 后建集群，kubeconfig 指过去即可（不依赖 GitHub）
 k3d cluster create smoke --wait --timeout 120s
 k3d kubeconfig get smoke > /tmp/kubeconfig
-TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
-  mvn -B test -pl worker/worker-k8s -am \
-  -Dtest='io.github.invince.taskengine.worker.k8s.K8sRealCluster*,io.github.invince.taskengine.worker.k8s.*IntegrationTest' \
+# 端到端另需先构建 Pod worker 镜像并导入集群（见下文 E1）
+mvn -B -q package -pl integration-tests -am -DskipTests
+docker build -f integration-tests/Dockerfile.pod-worker -t taskengine/pod-worker:e2e integration-tests
+k3d image import taskengine/pod-worker:e2e -c smoke
+TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
+  mvn -B test -pl integration-tests -am \
+  -Dtest='io.github.invince.taskengine.integration.k8s.*' \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
@@ -21,7 +25,7 @@ TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
 刻意不进常规 CI（`ci.yml` 不调用），需要时手动触发或本地按上文跑。
 12-case 版本曾在 CI 实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
-## 已测 case（16）
+## 已测 case（17）
 
 `K8sRealClusterSmokeTest`（1）
 
@@ -48,6 +52,12 @@ TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
 | K13 | `gracefulStopOfTermIgnoringPodWaitsGraceThenKills` | 忽略 SIGTERM 的 Pod 活过 grace（8s）才被 SIGKILL |
 | K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure 原地重启（容器 fs 计数器跨重启保留），第 3 次尝试稳定，restartCount ≥2 |
 | K15 | `imagePullFailureKeepsWorkerStarting` | 不存在镜像 tag → Pod 进入 ImagePullBackOff/ErrImagePull；worker 保持非终态 |
+
+`RedisK8sIntegrationTest`（1，端到端，`TASKENGINE_K8S_E2E=true` 门控）
+
+| # | 方法 | 验证点 |
+|---|---|---|
+| E1 | `tasksExecuteInPodsAndResultsFlowBackThroughRedis` | 全链路：集群内 Redis（Deployment+Service）→ 提交方 engine 写任务 → K8s backend 拉起 Pod（`PodWorkerMain`，镜像 `taskengine/pod-worker:e2e`）→ Pod 内认领执行 → 结果经 Redis 回写 join；engine close 后 worker Job 被删除。测试 JVM 经 port-forward 连 Redis |
 
 ## 测试中发现并修复的 bug
 

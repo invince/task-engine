@@ -3,8 +3,7 @@ name: K8s Integration
 # Real-cluster (k3d) tests, gated by TASKENGINE_K8S_SMOKE=true in the test code.
 # Manual-only (workflow_dispatch); intentionally not wired into ci.yml.
 # workflow_call kept so it can be re-enabled from CI in one line.
-# To add more real-cluster tests: name them *IntegrationTest (or K8sRealCluster*)
-# in worker/worker-k8s and gate them the same way; they are picked up below.
+# Tests live in the integration-tests module (package ...integration.k8s).
 on:
   workflow_dispatch:
   workflow_call:
@@ -31,12 +30,18 @@ jobs:
           k3d cluster create smoke --wait --timeout 120s
           k3d kubeconfig get smoke > /tmp/kubeconfig
           echo "KUBECONFIG=/tmp/kubeconfig" >> "$GITHUB_ENV"
-      - name: Real-cluster smoke (Job spawn/list/stop)
+      - name: Build pod-worker image (shaded jar + Docker)
+        run: |
+          mvn -B -q package -pl integration-tests -am -DskipTests
+          docker build -f integration-tests/Dockerfile.pod-worker -t taskengine/pod-worker:e2e integration-tests
+          k3d image import taskengine/pod-worker:e2e -c smoke
+      - name: Real-cluster tests (K8s control plane + Redis/K8s end-to-end)
         env:
           TASKENGINE_K8S_SMOKE: 'true'
+          TASKENGINE_K8S_E2E: 'true'
         run: >-
-          mvn -B test -pl worker/worker-k8s -am
-          -Dtest='io.github.invince.taskengine.worker.k8s.K8sRealCluster*,io.github.invince.taskengine.worker.k8s.*IntegrationTest'
+          mvn -B test -pl integration-tests -am
+          -Dtest='io.github.invince.taskengine.integration.k8s.*'
           -Dsurefire.failIfNoSpecifiedTests=false
       - name: Delete smoke cluster
         if: always()

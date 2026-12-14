@@ -1,0 +1,85 @@
+package io.github.invince.taskengine.integration;
+
+import io.github.invince.taskengine.TaskEngine;
+import io.github.invince.taskengine.TaskEngines;
+import io.github.invince.taskengine.api.EngineConfig;
+import io.github.invince.taskengine.api.HandlerRegistry;
+import io.github.invince.taskengine.api.TaskType;
+import io.github.invince.taskengine.codec.jackson.JacksonCodec;
+import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
+import io.github.invince.taskengine.model.Role;
+import io.github.invince.taskengine.model.SpawnMode;
+import io.github.invince.taskengine.spi.Codec;
+import io.github.invince.taskengine.task.redis.RedisBackendConfig;
+import io.github.invince.taskengine.task.redis.RedisTaskBackendOps;
+import io.github.invince.taskengine.worker.local.LocalWorkerBackendOps;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import redis.clients.jedis.HostAndPort;
+
+/**
+ * Worker program baked into the Pod image for Redis+K8s end-to-end tests.
+ * Runs a Redis-backed engine with local in-pod workers and claims tasks
+ * published by the submit-side engine. Configuration via env:
+ * TASKENGINE_QUEUE (injected by the K8s backend), REDIS_HOST, REDIS_PORT,
+ * TASKENGINE_CONCURRENCY. The single handler id must match the submit side:
+ * {@code e2e.upper} (String→upper-case String). (The default engine serves
+ * exactly one task type.)
+ */
+public final class PodWorkerMain {
+
+    public static final String UPPER = "e2e.upper";
+
+    private PodWorkerMain() {}
+
+    public static HandlerRegistry registry() {
+        var upper = TaskType.of(UPPER, String.class, String.class,
+                (in, ctx) -> in.toUpperCase(java.util.Locale.ROOT));
+        return HandlerRegistry.of(upper);
+    }
+
+    public static void main(String[] args) throws Exception {
+        String queue = env("TASKENGINE_QUEUE", "e2e");
+        String redisHost = env("REDIS_HOST", "redis");
+        int redisPort = Integer.parseInt(env("REDIS_PORT", "6379"));
+        int concurrency = Integer.parseInt(env("TASKENGINE_CONCURRENCY", "4"));
+
+        HandlerRegistry registry = registry();
+        Codec codec = JacksonCodec.cbor();
+        Map<String, Class<?>> inputTypes = new HashMap<>();
+        Map<String, Class<?>> resultTypes = new HashMap<>();
+        for (String id : registry.typeIds()) {
+            inputTypes.put(id, registry.get(id).inputType());
+            resultTypes.put(id, registry.get(id).resultType());
+        }
+        var ops = RedisTaskBackendOps.standalone(
+                new HostAndPort(redisHost, redisPort), codec, inputTypes, resultTypes,
+                RedisBackendConfig.builder(queue)
+                        .visibilityTimeout(Duration.ofSeconds(30))
+                        .waitReplicas(0)
+                        .promotionInterval(Duration.ofMillis(50))
+                        .build());
+        var backend = new StandardEngineBackendFactory().of(ops, new LocalWorkerBackendOps());
+        TaskEngine engine = TaskEngines.of(backend, EngineConfig.builder()
+                .queue(queue)
+                .role(Role.FULL)
+                .spawnMode(SpawnMode.EAGER)
+                .concurrency(concurrency)
+                .claimTimeout(Duration.ofMillis(100))
+                .visibilityTimeout(Duration.ofSeconds(30))
+                .joinPollInterval(Duration.ofMillis(10))
+                .build(), registry, codec);
+        engine.start();
+        System.out.println("pod-worker ready queue=" + queue + " redis=" + redisHost + ":" + redisPort);
+        System.out.flush();
+        Runtime.getRuntime().addShutdownHook(new Thread(engine::close));
+        new CountDownLatch(1).await();
+    }
+
+    private static String env(String name, String fallback) {
+        String v = System.getenv(name);
+        return v == null || v.isBlank() ? fallback : v;
+    }
+}

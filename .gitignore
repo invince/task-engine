@@ -3,3 +3,6 @@ target/
 .idea/
 *.iml
 .DS_Store
+
+# shade plugin byproduct
+dependency-reduced-pom.xml

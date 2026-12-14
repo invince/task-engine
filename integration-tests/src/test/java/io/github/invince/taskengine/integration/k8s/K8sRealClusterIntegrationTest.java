@@ -1,4 +1,4 @@
-package io.github.invince.taskengine.worker.k8s;
+package io.github.invince.taskengine.integration.k8s;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.fabric8.kubernetes.api.model.EnvVar;
 import io.fabric8.kubernetes.api.model.batch.v1.Job;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.github.invince.taskengine.worker.k8s.K8sWorkerBackendOps;
+import io.github.invince.taskengine.worker.k8s.K8sWorkerConfig;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
 import io.github.invince.taskengine.model.StopMode;
 import io.github.invince.taskengine.model.WorkerKind;

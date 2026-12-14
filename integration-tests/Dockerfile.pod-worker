@@ -1,0 +1,7 @@
+# Pod worker image for Redis+K8s end-to-end tests.
+# Build: mvn -pl integration-tests -am package -DskipTests
+#        docker build -f integration-tests/Dockerfile.pod-worker -t taskengine/pod-worker:e2e integration-tests
+#        k3d image import taskengine/pod-worker:e2e -c smoke
+FROM eclipse-temurin:21-jre-alpine
+COPY target/pod-worker.jar /app.jar
+ENTRYPOINT ["java", "-jar", "/app.jar"]

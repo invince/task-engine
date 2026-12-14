@@ -1,19 +1,24 @@
 # K8s real-cluster integration test inventory
 
-> Cases verified against a real cluster (k3d/k3s) for the `worker-k8s` module.
-> Test code lives in `worker/worker-k8s/src/test/java/io/github/invince/taskengine/worker/k8s/`,
+> Cases verified against a real cluster (k3d/k3s) in the `integration-tests` module.
+> Test code lives in `integration-tests/src/test/java/io/github/invince/taskengine/integration/k8s/`,
 > not in the conformance module (registered in
-> `../../conformance/14-integration-tests.md` §6 R8/R9). All cases are gated by
-> `TASKENGINE_K8S_SMOKE=true` and skipped by default `mvn test`.
+> `../../conformance/14-integration-tests.md` §6 R8/R9). K8s cases are gated by
+> `TASKENGINE_K8S_SMOKE=true`, the Redis+K8s end-to-end case additionally by
+> `TASKENGINE_K8S_E2E=true`; all skipped by default `mvn test`.
 
 ## Running
 
 ```bash
 k3d cluster create smoke --wait --timeout 120s
 k3d kubeconfig get smoke > /tmp/kubeconfig
-TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
-  mvn -B test -pl worker/worker-k8s -am \
-  -Dtest='io.github.invince.taskengine.worker.k8s.K8sRealCluster*,io.github.invince.taskengine.worker.k8s.*IntegrationTest' \
+# End-to-end also needs the pod-worker image imported first (see E1 below)
+mvn -B -q package -pl integration-tests -am -DskipTests
+docker build -f integration-tests/Dockerfile.pod-worker -t taskengine/pod-worker:e2e integration-tests
+k3d image import taskengine/pod-worker:e2e -c smoke
+TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
+  mvn -B test -pl integration-tests -am \
+  -Dtest='io.github.invince.taskengine.integration.k8s.*' \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
@@ -22,7 +27,7 @@ Intentionally not part of regular CI (`ci.yml` does not call it); trigger
 manually or run locally as above. The 12-case version measured ~65s in CI
 (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
-## Tested cases (16)
+## Tested cases (17)
 
 `K8sRealClusterSmokeTest` (1)
 
@@ -49,6 +54,12 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | K13 | `gracefulStopOfTermIgnoringPodWaitsGraceThenKills` | A pod ignoring SIGTERM survives until the 8s grace expires, then is SIGKILLed |
 | K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure in-place restart (container fs survives restarts), third attempt stabilizes, restartCount ≥2 |
 | K15 | `imagePullFailureKeepsWorkerStarting` | Nonexistent image tag → pod in ImagePullBackOff/ErrImagePull; worker stays non-terminal |
+
+`RedisK8sIntegrationTest` (1, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
+
+| # | Method | Verifies |
+|---|---|---|
+| E1 | `tasksExecuteInPodsAndResultsFlowBackThroughRedis` | Full path: in-cluster Redis (Deployment+Service) → submit-side engine writes tasks → K8s backend spawns Pods (`PodWorkerMain`, image `taskengine/pod-worker:e2e`) → pods claim/execute from Redis → results flow back through Redis to join; worker Jobs are deleted after engine close. The test JVM reaches Redis via port-forward |
 
 ## Bug found by these tests
 
