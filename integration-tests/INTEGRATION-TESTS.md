@@ -61,9 +61,9 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 |---|---|---|
 | E1 | `tasksExecuteInPodsAndResultsFlowBackThroughRedis` | Full path: in-cluster Redis (Deployment+Service) → submit-side engine writes tasks → K8s backend spawns Pods (`PodWorkerMain`, image `taskengine/pod-worker:e2e`) → pods claim/execute from Redis → results flow back through Redis to join; worker Jobs are deleted after engine close. The test JVM reaches Redis via port-forward |
 | E2 | `killedPodTaskIsReclaimedAndCompletedByReplacement` | Pod deleted mid-execution → lease expiry → replacement pod reclaims and completes exactly once (pod-side visibility set to 5s via env). Exposed+fixed a real bug: a Job briefly reads LOST while its pod is deleted, the reconciler drops its slot, and close() then never deletes the leaked Job (`WorkerSupervisor.stopAll` now also sweeps backend-truth listings) |
-| E3 | `fiftyTasksCompleteAcrossPods` | Scale: all 50 tasks complete with the correct result set |
-| E4 | `oneshotWorkersExecuteTasks` | ONESHOT shape (LAZY + `requestWorker(ONESHOT)`): tasks execute in pods; iw2-kind=oneshot Jobs exist in the cluster |
-| E5 | `unpullableWorkerImageLeavesJoinIncomplete` | Worker image does not exist → join does not falsely complete (no results, state != COMPLETED) |
+| E3 | `slowTasksCompleteAcrossMultiplePods` | Scale/spread: 12 slow (3s) tasks all complete with the correct result set, and pod logs prove ≥2 distinct pods executed work |
+| E4 | `oneshotWorkersExecuteTasks` | ONESHOT shape (LAZY + `requestWorker(ONESHOT)`): tasks execute in pods; the pod program reads `TASKENGINE_KIND=ONESHOT` and exits naturally when idle so the Job reaches succeeded≥1 (asserted before submit-side close) |
+| E5 | `unpullableWorkerImageLeavesJoinIncomplete` | Worker image does not exist → assert a pod really reaches ImagePullBackOff/ErrImagePull, then join is TIMED_OUT with no results |
 
 ## Bug found by these tests
 

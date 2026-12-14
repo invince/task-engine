@@ -227,6 +227,37 @@ class LocalBehaviorTest {
     }
 
     @Test
+    void failedStartCanBeRetried() {
+        // First fingerprint read mismatches (transient/wrong meta); the engine
+        // must not cache "started" — a retry after the meta is corrected must
+        // really start (supervisor/renewer/relay) and serve work.
+        var ops = new LocalTaskBackendOps("retry-q", Duration.ofSeconds(5));
+        var type = TaskType.of("demo.retry", String.class, String.class, (in, ctx) -> in);
+        // Pre-seed stale meta (schema v0); this engine is not a fingerprint
+        // writer, so its first start must fail with a mismatch.
+        ops.storeQueueFingerprint("v0:stale", false);
+        EngineConfig cfg = EngineConfig.builder().queue("retry-q")
+                .spawnMode(SpawnMode.LAZY).concurrency(1)
+                .claimTimeout(Duration.ofMillis(50)).joinPollInterval(Duration.ofMillis(10)).build();
+        var backend = new StandardEngineBackendFactory().of(ops, new LocalWorkerBackendOps());
+        var registry = HandlerRegistry.of(type);
+        TaskEngine engine = TaskEngines.of(backend, cfg, registry, new LocalCodec());
+        try {
+            assertThrows(IllegalStateException.class, engine::start);
+            // Correct the meta out-of-band, then retry on the same instance.
+            ops.storeQueueFingerprint(registry.fingerprint("local-direct", 1), true);
+            engine.start(); // retry must actually start, not silently no-op
+            var fork = engine.fork(ForkOptions.defaults("retry"));
+            fork.submit(type, "ok");
+            fork.seal();
+            assertEquals(List.of("ok"), fork.join(Duration.ofSeconds(10)).requireAllSucceeded()
+                    .results().stream().map(r -> r.value()).toList());
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
     void defaultEngineRejectsMultipleTypes() {
         var a = TaskType.of("demo.a", String.class, String.class, (in, ctx) -> in);
         var b = TaskType.of("demo.b", String.class, String.class, (in, ctx) -> in);

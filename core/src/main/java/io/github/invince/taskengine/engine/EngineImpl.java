@@ -308,13 +308,20 @@ public final class EngineImpl implements TaskEngine {
     @Override
     public void start() {
         if (started.compareAndSet(false, true)) {
-            for (String warning : backend.taskOps().startupWarnings(config.maxSlots())) {
-                log.warn("[{}] {}", config.queue(), warning);
+            try {
+                for (String warning : backend.taskOps().startupWarnings(config.maxSlots())) {
+                    log.warn("[{}] {}", config.queue(), warning);
+                }
+                validateFingerprint();
+                supervisor.start();
+                startRenewer();
+                startOutboxRelay();
+            } catch (RuntimeException e) {
+                // Roll back so a later start() can retry instead of silently
+                // no-op'ing on a never-started engine.
+                started.set(false);
+                throw e;
             }
-            validateFingerprint();
-            supervisor.start();
-            startRenewer();
-            startOutboxRelay();
         }
     }
 

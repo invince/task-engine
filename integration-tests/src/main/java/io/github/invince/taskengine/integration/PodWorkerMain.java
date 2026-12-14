@@ -34,8 +34,11 @@ public final class PodWorkerMain {
 
     private PodWorkerMain() {}
 
+    private static final java.util.concurrent.atomic.AtomicInteger EXECUTIONS = new java.util.concurrent.atomic.AtomicInteger();
+
     public static HandlerRegistry registry() {
         var upper = TaskType.of(UPPER, String.class, String.class, (in, ctx) -> {
+            EXECUTIONS.incrementAndGet();
             // Test hook: "slow:<millis>:<text>" sleeps first (kill/reclaim tests),
             // logging execution start so tests can synchronize on pod logs.
             if (in.startsWith("slow:")) {
@@ -87,6 +90,22 @@ public final class PodWorkerMain {
         System.out.println("pod-worker ready queue=" + queue + " redis=" + redisHost + ":" + redisPort);
         System.out.flush();
         Runtime.getRuntime().addShutdownHook(new Thread(engine::close));
+        if ("ONESHOT".equals(env("TASKENGINE_KIND", "PERMANENT"))) {
+            // One-shot pod: exit (Job succeeds) once work has been executed
+            // and the broker is idle (nothing ready or in-flight) briefly.
+            int idlePolls = 0;
+            while (true) {
+                var broker = engine.status().broker();
+                if (EXECUTIONS.get() > 0 && broker.ready() == 0 && broker.inFlight() == 0) {
+                    if (++idlePolls >= 6) break;
+                } else {
+                    idlePolls = 0;
+                }
+                Thread.sleep(500);
+            }
+            engine.close();
+            return;
+        }
         new CountDownLatch(1).await();
     }
 

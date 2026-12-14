@@ -812,7 +812,9 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         withJedis(jedis -> {
             for (String id : entryIds) {
                 for (String raw : jedis.lrange(outboxKey(), 0, -1)) {
-                    if (raw.contains("\"" + id + "\"")) {
+                    // Exact entryId match: a substring scan can hit another
+                    // entry whose fields (e.g. chainId) merely quote this id.
+                    if (id.equals(decodeOutboxEntry(raw).entryId())) {
                         jedis.lrem(outboxKey(), 1, raw);
                         break;
                     }

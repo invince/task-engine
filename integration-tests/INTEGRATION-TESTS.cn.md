@@ -60,8 +60,8 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | E1 | `tasksExecuteInPodsAndResultsFlowBackThroughRedis` | 全链路：集群内 Redis（Deployment+Service）→ 提交方 engine 写任务 → K8s backend 拉起 Pod（`PodWorkerMain`，镜像 `taskengine/pod-worker:e2e`）→ Pod 内认领执行 → 结果经 Redis 回写 join；engine close 后 worker Job 被删除。测试 JVM 经 port-forward 连 Redis |
 | E2 | `killedPodTaskIsReclaimedAndCompletedByReplacement` | 执行中删 Pod → 租约过期 → 替代 Pod 认领并完成恰一次（Pod 侧 visibility 由 env 配 5s）。过程中发现并修复真 bug：Job 在 Pod 删除瞬间短暂读 LOST，reconciler 摘掉 slot 后其 Job 永不被 close 清理（`WorkerSupervisor.stopAll` 已改为扫 backend 真相列表一并删除） |
 | E3 | `fiftyTasksCompleteAcrossPods` | 规模：50 任务全部完成、结果集合正确 |
-| E4 | `oneshotWorkersExecuteTasks` | ONESHOT 形态（LAZY + `requestWorker(ONESHOT)`）：任务在 Pod 内执行完成，集群中存在 iw2-kind=oneshot 的 Job |
-| E5 | `unpullableWorkerImageLeavesJoinIncomplete` | worker 镜像不存在 → join 不假完成（无结果、状态非 COMPLETED） |
+| E4 | `oneshotWorkersExecuteTasks` | ONESHOT 形态（LAZY + `requestWorker(ONESHOT)`）：任务在 Pod 内执行完成；Pod 程序读 `TASKENGINE_KIND=ONESHOT`，空闲后自然退出使 Job succeeded≥1（在提交端 close 前断言） |
+| E5 | `unpullableWorkerImageLeavesJoinIncomplete` | worker 镜像不存在 → 先断言 Pod 真进入 ImagePullBackOff/ErrImagePull，再断言 join 为 TIMED_OUT 且无结果 |
 
 ## 测试中发现并修复的 bug
 

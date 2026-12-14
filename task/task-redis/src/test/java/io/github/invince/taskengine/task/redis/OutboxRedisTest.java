@@ -137,4 +137,36 @@ class OutboxRedisTest {
         awaitTrue("outbox pending drained", () -> orderOps.pollOutbox(10).isEmpty());
         assertTrue(ref.taskId() != null);
     }
+
+    @Test
+    void markOutboxSentRemovesOnlyExactEntryIdMatch() {
+        String queue = "outbox-mark-q";
+        var codec = JacksonCodec.cbor();
+        Map<String, Class<?>> types = Map.of("ob.order", String.class);
+        var ops = RedisTaskBackendOps.standalone(
+                new HostAndPort(REDIS.getHost(), REDIS.getMappedPort(6379)),
+                codec, types, types,
+                RedisBackendConfig.builder(queue)
+                        .visibilityTimeout(Duration.ofSeconds(5))
+                        .waitReplicas(0)
+                        .promotionInterval(Duration.ofMillis(50))
+                        .build());
+        String id1 = "11111111-1111-1111-1111-111111111111";
+        String id2 = "22222222-2222-2222-2222-222222222222";
+        // Entry 1 comes first and merely *quotes* id2 in its chainId field;
+        // substring matching would remove entry 1 when marking id2 sent.
+        String raw1 = "{\"entryId\":\"" + id1 + "\",\"sourceTask\":\"t1\",\"sourceFork\":\"f1\","
+                + "\"typeId\":\"ob.order\",\"payloadB64\":\"\",\"createdAtMs\":0,\"chainId\":\"" + id2 + "\"}";
+        String raw2 = "{\"entryId\":\"" + id2 + "\",\"sourceTask\":\"t2\",\"sourceFork\":\"f1\","
+                + "\"typeId\":\"ob.order\",\"payloadB64\":\"\",\"createdAtMs\":0,\"chainId\":\"\"}";
+        String key = "iw2:{" + queue + "}:outbox";
+        try (var jedis = new redis.clients.jedis.Jedis(REDIS.getHost(), REDIS.getMappedPort(6379))) {
+            jedis.del(key);
+            jedis.rpush(key, raw1, raw2);
+        }
+        ops.markOutboxSent(List.of(id2));
+        var remaining = ops.pollOutbox(10);
+        assertEquals(1, remaining.size());
+        assertEquals(id1, remaining.get(0).entryId());
+    }
 }

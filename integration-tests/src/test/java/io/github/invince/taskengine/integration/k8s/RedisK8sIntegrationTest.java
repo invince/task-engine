@@ -1,7 +1,6 @@
 package io.github.invince.taskengine.integration.k8s;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.fabric8.kubernetes.api.model.IntOrString;
@@ -252,6 +251,11 @@ class RedisK8sIntegrationTest {
             assertTrue(joined.failures().isEmpty(), "no failures expected: " + joined.failures());
             awaitTrue("replacement pod exists", () -> workerPods(queue).stream()
                     .anyMatch(p -> !p.getMetadata().getName().equals(victim)), 60);
+            // Evidence the replacement pod (not the victim) executed the task:
+            // its log carries the executing: line printed at handler entry.
+            awaitTrue("replacement pod logged execution", () -> workerPods(queue).stream()
+                    .filter(p -> !p.getMetadata().getName().equals(victim))
+                    .anyMatch(p -> podLog(p).contains("executing:slow:20000:reclaim-me")), 60);
         } finally {
             engine.close();
         }
@@ -259,21 +263,27 @@ class RedisK8sIntegrationTest {
     }
 
     @Test
-    void fiftyTasksCompleteAcrossPods() throws Exception {
+    void slowTasksCompleteAcrossMultiplePods() throws Exception {
         String queue = newQueue();
         TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
                 env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"), Map.of());
         try {
             engine.start();
             var fork = engine.fork(ForkOptions.defaults("e2e-scale-fork"));
-            List<String> inputs = IntStream.range(0, 50).mapToObj(i -> "task-" + i).toList();
-            for (String in : inputs) fork.submit(upper(), in);
+            // Slow tasks (3s each) force spread across pods; 50 plain fast
+            // tasks could all be claimed by the first pod to boot.
+            List<String> inputs = IntStream.range(0, 12).mapToObj(i -> "task-" + i).toList();
+            for (String in : inputs) fork.submit(upper(), "slow:3000:" + in);
             fork.seal();
             var joined = fork.join(Duration.ofSeconds(240));
             assertEquals(inputs.size(), joined.results().size(),
                     "all tasks complete, joined=" + joined.state() + " failures=" + joined.failures());
             var got = joined.results().stream().map(r -> (String) r.value()).collect(Collectors.toSet());
             assertEquals(inputs.stream().map(s -> s.toUpperCase(java.util.Locale.ROOT)).collect(Collectors.toSet()), got);
+            long executingPods = workerPods(queue).stream()
+                    .filter(p -> podLog(p).contains("executing:slow:3000:")).count();
+            assertTrue(executingPods >= 2,
+                    "work must spread over >=2 pods, executingPods=" + executingPods);
         } finally {
             engine.close();
         }
@@ -300,6 +310,14 @@ class RedisK8sIntegrationTest {
                     .withLabel("iw2-queue", queue).withLabel("iw2-kind", "oneshot")
                     .list().getItems().size();
             assertTrue(oneshotJobs >= 1, "oneshot worker Jobs must exist, jobs=" + oneshotJobs);
+            // The pod program exits on its own when idle (TASKENGINE_KIND=ONESHOT
+            // path in PodWorkerMain), so the Job must reach succeeded>=1
+            // without the submit-side engine being closed first.
+            awaitTrue("oneshot Job completed naturally", () -> client.batch().v1().jobs().inNamespace(ns)
+                    .withLabel("iw2-queue", queue).withLabel("iw2-kind", "oneshot")
+                    .list().getItems().stream()
+                    .anyMatch(j -> j.getStatus() != null && j.getStatus().getSucceeded() != null
+                            && j.getStatus().getSucceeded() >= 1), 120);
         } finally {
             engine.close();
         }
@@ -316,9 +334,14 @@ class RedisK8sIntegrationTest {
             var fork = engine.fork(ForkOptions.defaults("e2e-pullfail-fork"));
             fork.submit(upper(), "hello");
             fork.seal();
+            awaitTrue("pod in ImagePullBackOff/ErrImagePull", () -> workerPods(queue).stream()
+                    .flatMap(p -> p.getStatus().getContainerStatuses().stream())
+                    .anyMatch(st -> st.getState() != null && st.getState().getWaiting() != null
+                            && ("ImagePullBackOff".equals(st.getState().getWaiting().getReason())
+                                    || "ErrImagePull".equals(st.getState().getWaiting().getReason()))), 90);
             var joined = fork.join(Duration.ofSeconds(30));
-            assertNotEquals(JoinState.COMPLETED, joined.state(),
-                    "join must not complete when pods cannot start, joined=" + joined);
+            assertEquals(JoinState.TIMED_OUT, joined.state(),
+                    "join must time out when pods cannot start, joined=" + joined);
             assertTrue(joined.results().isEmpty(), "no results without workers: " + joined);
         } finally {
             engine.close();
