@@ -282,7 +282,10 @@ public final class K8sWorkerBackendOps implements WorkerBackendOps {
     private static String sanitizeLabelValue(String v) {
         String s = v.replaceAll("[^A-Za-z0-9_.-]", "-");
         if (s.length() > 63) s = s.substring(0, 63);
-        return s;
+        // K8s label values must start/end alphanumeric: "orders!" -> "orders-"
+        // would be rejected by the API server (422). Strip edge punctuation.
+        s = s.replaceAll("^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "");
+        return s.isEmpty() ? "unknown" : s;
     }
 
     private static String sha256Hex8(String input) {

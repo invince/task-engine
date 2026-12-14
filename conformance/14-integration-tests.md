@@ -124,7 +124,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | R6 | Real HTTP exposure of actuator endpoints end-to-end | 🟡 endpoint logic tested without a web server |
 | R7 | Codec: JSON/CBOR round trips, unicode/nested/edge values, malformed/wrong-type decode | ✅ `JacksonCodecTest`, `JacksonCodecEdgeCasesTest` |
 | R8 | K8s worker backend with fake JobApi (spawn shape, exact stop, list/stats) | ✅ `K8sWorkerBackendOpsTest`, `K8sConfigAndOpsExtraTest` |
-| R9 | Real K8s cluster spawn/list/stop | 🟡 `K8sRealClusterSmokeTest` (env-gated, skipped by default) |
+| R9 | Real K8s cluster spawn/list/stop | 🟡 `K8sRealClusterSmokeTest` + `K8sRealClusterIntegrationTest` (env-gated, skipped by default) |
 
 ## 7. Performance baseline — `docs/04` §1.3, `docs/13` §9
 
@@ -156,7 +156,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | task-local (72) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
 | task-redis (15) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
-| worker-k8s (10) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sRealClusterSmokeTest` 1 (env-gated) |
+| worker-k8s (25) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4 · `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 11 (env-gated) |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
