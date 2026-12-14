@@ -41,7 +41,7 @@ jobs:
           TASKENGINE_K8S_E2E: 'true'
         run: >-
           mvn -B test -pl integration-tests -am
-          -Dtest='io.github.invince.taskengine.integration.k8s.*'
+          -Dtest='K8sRealCluster*,RedisK8sIntegrationTest'
           -Dsurefire.failIfNoSpecifiedTests=false
       - name: Delete smoke cluster
         if: always()

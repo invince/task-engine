@@ -151,7 +151,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | task-redis (15) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
 | worker-k8s (13) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4（假 API 单测；真集群测试已移入 integration-tests） |
-| integration-tests (17，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 15 + `RedisK8sIntegrationTest` 1（Redis+K8s 端到端） |
+| integration-tests (21，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 15 + `RedisK8sIntegrationTest` 5（Redis+K8s 端到端） |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |

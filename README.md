@@ -153,7 +153,7 @@ Automatic chaining goes through the pipeline module (`docs/12`); the structured 
 | [docs/12-pipeline-and-chain.md](docs/12-pipeline-and-chain.md) | optional pipeline module: stage chains, heterogeneous/same-type builders, atomic continuation, cross-service phase two |
 | [docs/13-high-concurrency.md](docs/13-high-concurrency.md) | high concurrency: single fork lock, projected reads, version/guard, Redis load, chunking and benchmark gates |
 | [conformance/14-integration-tests.md](conformance/14-integration-tests.md) | test inventory: tested features × backends × cases, plus coverage gaps |
-| [integration-tests/INTEGRATION-TESTS.md](integration-tests/INTEGRATION-TESTS.md) | real-cluster integration cases (K8s + Redis/K8s end-to-end, 17) and coverage gaps |
+| [integration-tests/INTEGRATION-TESTS.md](integration-tests/INTEGRATION-TESTS.md) | real-cluster integration cases (K8s + Redis/K8s end-to-end, 21) and coverage gaps |
 
 ## 7. Non-goals
 

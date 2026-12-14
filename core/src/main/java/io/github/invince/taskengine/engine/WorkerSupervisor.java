@@ -215,6 +215,18 @@ final class WorkerSupervisor {
         if (reconciler != null) reconciler.shutdownNow();
         List<WorkerHandle> handles = new ArrayList<>();
         for (Slot s : slots.values()) if (s.handle() != null) handles.add(s.handle());
+        // Sweep backend-truth workers too: a slot may have been reconciled
+        // away (e.g. its K8s Job transiently read LOST while its pod was
+        // deleted/recreated) while the underlying worker (Job/pod) lives on.
+        // Stopping only tracked slots would leak it forever.
+        try {
+            for (var info : workerOps.list(new WorkerQuery(engine.config().queue(), null))) {
+                var handle = new WorkerHandle(info.workerId(), info.kind(), info.queue());
+                if (handles.stream().noneMatch(h -> h.id().equals(handle.id()))) handles.add(handle);
+            }
+        } catch (RuntimeException e) {
+            log.debug("worker sweep list failed during stopAll queue={}", engine.config().queue(), e);
+        }
         for (WorkerHandle h : handles) {
             try { workerOps.stop(h, abort ? StopMode.ABORT : StopMode.GRACEFUL); }
             catch (RuntimeException e) { log.warn("worker stop failed handle={}", h, e); }

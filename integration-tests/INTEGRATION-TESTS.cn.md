@@ -17,7 +17,7 @@ docker build -f integration-tests/Dockerfile.pod-worker -t taskengine/pod-worker
 k3d image import taskengine/pod-worker:e2e -c smoke
 TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
   mvn -B test -pl integration-tests -am \
-  -Dtest='io.github.invince.taskengine.integration.k8s.*' \
+  -Dtest='K8sRealCluster*,RedisK8sIntegrationTest' \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
@@ -25,7 +25,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 刻意不进常规 CI（`ci.yml` 不调用），需要时手动触发或本地按上文跑。
 12-case 版本曾在 CI 实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
-## 已测 case（17）
+## 已测 case（21）
 
 `K8sRealClusterSmokeTest`（1）
 
@@ -53,11 +53,15 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure 原地重启（容器 fs 计数器跨重启保留），第 3 次尝试稳定，restartCount ≥2 |
 | K15 | `imagePullFailureKeepsWorkerStarting` | 不存在镜像 tag → Pod 进入 ImagePullBackOff/ErrImagePull；worker 保持非终态 |
 
-`RedisK8sIntegrationTest`（1，端到端，`TASKENGINE_K8S_E2E=true` 门控）
+`RedisK8sIntegrationTest`（5，端到端，`TASKENGINE_K8S_E2E=true` 门控）
 
 | # | 方法 | 验证点 |
 |---|---|---|
 | E1 | `tasksExecuteInPodsAndResultsFlowBackThroughRedis` | 全链路：集群内 Redis（Deployment+Service）→ 提交方 engine 写任务 → K8s backend 拉起 Pod（`PodWorkerMain`，镜像 `taskengine/pod-worker:e2e`）→ Pod 内认领执行 → 结果经 Redis 回写 join；engine close 后 worker Job 被删除。测试 JVM 经 port-forward 连 Redis |
+| E2 | `killedPodTaskIsReclaimedAndCompletedByReplacement` | 执行中删 Pod → 租约过期 → 替代 Pod 认领并完成恰一次（Pod 侧 visibility 由 env 配 5s）。过程中发现并修复真 bug：Job 在 Pod 删除瞬间短暂读 LOST，reconciler 摘掉 slot 后其 Job 永不被 close 清理（`WorkerSupervisor.stopAll` 已改为扫 backend 真相列表一并删除） |
+| E3 | `fiftyTasksCompleteAcrossPods` | 规模：50 任务全部完成、结果集合正确 |
+| E4 | `oneshotWorkersExecuteTasks` | ONESHOT 形态（LAZY + `requestWorker(ONESHOT)`）：任务在 Pod 内执行完成，集群中存在 iw2-kind=oneshot 的 Job |
+| E5 | `unpullableWorkerImageLeavesJoinIncomplete` | worker 镜像不存在 → join 不假完成（无结果、状态非 COMPLETED） |
 
 ## 测试中发现并修复的 bug
 

@@ -18,7 +18,7 @@ docker build -f integration-tests/Dockerfile.pod-worker -t taskengine/pod-worker
 k3d image import taskengine/pod-worker:e2e -c smoke
 TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
   mvn -B test -pl integration-tests -am \
-  -Dtest='io.github.invince.taskengine.integration.k8s.*' \
+  -Dtest='K8sRealCluster*,RedisK8sIntegrationTest' \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
@@ -27,7 +27,7 @@ Intentionally not part of regular CI (`ci.yml` does not call it); trigger
 manually or run locally as above. The 12-case version measured ~65s in CI
 (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
-## Tested cases (17)
+## Tested cases (21)
 
 `K8sRealClusterSmokeTest` (1)
 
@@ -55,11 +55,15 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure in-place restart (container fs survives restarts), third attempt stabilizes, restartCount ≥2 |
 | K15 | `imagePullFailureKeepsWorkerStarting` | Nonexistent image tag → pod in ImagePullBackOff/ErrImagePull; worker stays non-terminal |
 
-`RedisK8sIntegrationTest` (1, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
+`RedisK8sIntegrationTest` (5, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
 
 | # | Method | Verifies |
 |---|---|---|
 | E1 | `tasksExecuteInPodsAndResultsFlowBackThroughRedis` | Full path: in-cluster Redis (Deployment+Service) → submit-side engine writes tasks → K8s backend spawns Pods (`PodWorkerMain`, image `taskengine/pod-worker:e2e`) → pods claim/execute from Redis → results flow back through Redis to join; worker Jobs are deleted after engine close. The test JVM reaches Redis via port-forward |
+| E2 | `killedPodTaskIsReclaimedAndCompletedByReplacement` | Pod deleted mid-execution → lease expiry → replacement pod reclaims and completes exactly once (pod-side visibility set to 5s via env). Exposed+fixed a real bug: a Job briefly reads LOST while its pod is deleted, the reconciler drops its slot, and close() then never deletes the leaked Job (`WorkerSupervisor.stopAll` now also sweeps backend-truth listings) |
+| E3 | `fiftyTasksCompleteAcrossPods` | Scale: all 50 tasks complete with the correct result set |
+| E4 | `oneshotWorkersExecuteTasks` | ONESHOT shape (LAZY + `requestWorker(ONESHOT)`): tasks execute in pods; iw2-kind=oneshot Jobs exist in the cluster |
+| E5 | `unpullableWorkerImageLeavesJoinIncomplete` | Worker image does not exist → join does not falsely complete (no results, state != COMPLETED) |
 
 ## Bug found by these tests
 

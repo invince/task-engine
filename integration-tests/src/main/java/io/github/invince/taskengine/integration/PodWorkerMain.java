@@ -35,8 +35,19 @@ public final class PodWorkerMain {
     private PodWorkerMain() {}
 
     public static HandlerRegistry registry() {
-        var upper = TaskType.of(UPPER, String.class, String.class,
-                (in, ctx) -> in.toUpperCase(java.util.Locale.ROOT));
+        var upper = TaskType.of(UPPER, String.class, String.class, (in, ctx) -> {
+            // Test hook: "slow:<millis>:<text>" sleeps first (kill/reclaim tests),
+            // logging execution start so tests can synchronize on pod logs.
+            if (in.startsWith("slow:")) {
+                String[] parts = in.split(":", 3);
+                long millis = Long.parseLong(parts[1]);
+                System.out.println("executing:" + in);
+                System.out.flush();
+                Thread.sleep(millis);
+                return parts[2].toUpperCase(java.util.Locale.ROOT);
+            }
+            return in.toUpperCase(java.util.Locale.ROOT);
+        });
         return HandlerRegistry.of(upper);
     }
 
@@ -45,6 +56,7 @@ public final class PodWorkerMain {
         String redisHost = env("REDIS_HOST", "redis");
         int redisPort = Integer.parseInt(env("REDIS_PORT", "6379"));
         int concurrency = Integer.parseInt(env("TASKENGINE_CONCURRENCY", "4"));
+        long visibilitySeconds = Long.parseLong(env("TASKENGINE_VISIBILITY_SECONDS", "30"));
 
         HandlerRegistry registry = registry();
         Codec codec = JacksonCodec.cbor();
@@ -57,7 +69,7 @@ public final class PodWorkerMain {
         var ops = RedisTaskBackendOps.standalone(
                 new HostAndPort(redisHost, redisPort), codec, inputTypes, resultTypes,
                 RedisBackendConfig.builder(queue)
-                        .visibilityTimeout(Duration.ofSeconds(30))
+                        .visibilityTimeout(Duration.ofSeconds(visibilitySeconds))
                         .waitReplicas(0)
                         .promotionInterval(Duration.ofMillis(50))
                         .build());
@@ -68,7 +80,7 @@ public final class PodWorkerMain {
                 .spawnMode(SpawnMode.EAGER)
                 .concurrency(concurrency)
                 .claimTimeout(Duration.ofMillis(100))
-                .visibilityTimeout(Duration.ofSeconds(30))
+                .visibilityTimeout(Duration.ofSeconds(visibilitySeconds))
                 .joinPollInterval(Duration.ofMillis(10))
                 .build(), registry, codec);
         engine.start();

@@ -1,9 +1,11 @@
 package io.github.invince.taskengine.integration.k8s;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.fabric8.kubernetes.api.model.IntOrString;
+import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.ServiceBuilder;
 import io.fabric8.kubernetes.api.model.apps.DeploymentBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
@@ -14,11 +16,14 @@ import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.api.EngineConfig;
 import io.github.invince.taskengine.api.ForkOptions;
 import io.github.invince.taskengine.api.HandlerRegistry;
+import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.codec.jackson.JacksonCodec;
 import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
 import io.github.invince.taskengine.integration.PodWorkerMain;
+import io.github.invince.taskengine.model.JoinState;
 import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.model.SpawnMode;
+import io.github.invince.taskengine.model.WorkerKind;
 import io.github.invince.taskengine.spi.Codec;
 import io.github.invince.taskengine.task.redis.RedisBackendConfig;
 import io.github.invince.taskengine.task.redis.RedisTaskBackendOps;
@@ -30,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -47,6 +54,8 @@ import redis.clients.jedis.Jedis;
  * <p>Enabled only when TASKENGINE_K8S_E2E=true. Requires the pod-worker
  * image (env TASKENGINE_POD_WORKER_IMAGE, default taskengine/pod-worker:e2e)
  * to be present in the cluster's image store (k3d image import).
+ * Cases: E1 basic flow; E2 pod kill mid-task → lease reclaim by replacement
+ * pod; E3 scale (50 tasks); E4 ONESHOT workers; E5 unpullable worker image.
  */
 @EnabledIfEnvironmentVariable(named = "TASKENGINE_K8S_E2E", matches = "true")
 class RedisK8sIntegrationTest {
@@ -122,9 +131,22 @@ class RedisK8sIntegrationTest {
         throw new AssertionError("condition not met within " + seconds + "s: " + what);
     }
 
-    @Test
-    void tasksExecuteInPodsAndResultsFlowBackThroughRedis() throws Exception {
-        String queue = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+    private static List<Pod> workerPods(String queue) {
+        return client.pods().inNamespace(ns).withLabel("iw2-queue", queue).list().getItems();
+    }
+
+    private static String podLog(Pod pod) {
+        try {
+            return client.pods().inNamespace(ns).withName(pod.getMetadata().getName())
+                    .inContainer("worker").getLog();
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    /** Submit-side engine: Redis via port-forward, workers via K8s Jobs. */
+    private TaskEngine newEngine(String queue, SpawnMode spawnMode, WorkerKind kind,
+                                 String image, Map<String, String> podEnv) {
         HandlerRegistry registry = PodWorkerMain.registry();
         Codec codec = JacksonCodec.cbor();
         Map<String, Class<?>> inputTypes = new HashMap<>();
@@ -140,45 +162,167 @@ class RedisK8sIntegrationTest {
                         .waitReplicas(0)
                         .promotionInterval(Duration.ofMillis(50))
                         .build());
-        var k8sOps = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns,
-                        env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"))
-                .env(Map.of("REDIS_HOST", "redis", "REDIS_PORT", "6379", "TASKENGINE_CONCURRENCY", "4"))
+        Map<String, String> env = new HashMap<>(Map.of(
+                "REDIS_HOST", "redis", "REDIS_PORT", "6379", "TASKENGINE_CONCURRENCY", "4"));
+        env.putAll(podEnv);
+        var k8sOps = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns, image)
+                .env(env)
                 .terminationGracePeriodSeconds(10)
                 .build());
-        TaskEngine engine = TaskEngines.of(
+        return TaskEngines.of(
                 new StandardEngineBackendFactory().of(redisOps, k8sOps),
                 EngineConfig.builder()
                         .queue(queue)
                         .role(Role.FULL)
-                        .spawnMode(SpawnMode.EAGER)
+                        .spawnMode(spawnMode)
+                        .defaultWorkerKind(kind)
                         .concurrency(2)
                         .claimTimeout(Duration.ofMillis(100))
                         .visibilityTimeout(Duration.ofSeconds(30))
                         .joinPollInterval(Duration.ofMillis(10))
                         .build(),
                 registry, codec);
+    }
+
+    @SuppressWarnings("unchecked")
+    private TaskType<String, String> upper() {
+        return (TaskType<String, String>) PodWorkerMain.registry().get(PodWorkerMain.UPPER);
+    }
+
+    private String newQueue() {
+        return "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private void awaitJobsGone(String queue) throws Exception {
+        awaitTrue("worker Jobs removed for " + queue, () -> client.batch().v1().jobs()
+                .inNamespace(ns).withLabel("iw2-queue", queue).list().getItems().isEmpty(), 60);
+    }
+
+    @Test
+    void tasksExecuteInPodsAndResultsFlowBackThroughRedis() throws Exception {
+        String queue = newQueue();
+        TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
+                env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"), Map.of());
         try {
             engine.start();
-            var upper = (io.github.invince.taskengine.api.TaskType<String, String>) registry.get(PodWorkerMain.UPPER);
             var fork = engine.fork(ForkOptions.defaults("e2e-fork"));
-            fork.submit(upper, "hello");
-            fork.submit(upper, "world");
-            fork.submit(upper, "redis");
+            fork.submit(upper(), "hello");
+            fork.submit(upper(), "world");
+            fork.submit(upper(), "redis");
             fork.seal();
-
             var joined = fork.join(Duration.ofSeconds(180));
             assertEquals(List.of("HELLO", "WORLD", "REDIS"),
                     joined.results().stream().map(r -> r.value()).toList(),
                     "results must come from pod execution, joined=" + joined);
             assertTrue(joined.failures().isEmpty(), "no failures expected: " + joined.failures());
-
             long jobs = client.batch().v1().jobs().inNamespace(ns)
                     .withLabel("iw2-queue", queue).list().getItems().size();
             assertTrue(jobs >= 1, "worker Jobs must exist in cluster, jobs=" + jobs);
         } finally {
             engine.close();
         }
-        awaitTrue("worker Jobs removed after engine close", () -> client.batch().v1().jobs()
-                .inNamespace(ns).withLabel("iw2-queue", queue).list().getItems().isEmpty(), 60);
+        awaitJobsGone(queue);
+    }
+
+    @Test
+    void killedPodTaskIsReclaimedAndCompletedByReplacement() throws Exception {
+        String queue = newQueue();
+        // Short podium lease so reclaim is observable quickly: the claimer's
+        // (pod-side) visibility timeout governs lease expiry.
+        TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
+                env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"),
+                Map.of("TASKENGINE_VISIBILITY_SECONDS", "5"));
+        try {
+            engine.start();
+            var fork = engine.fork(ForkOptions.defaults("e2e-kill-fork"));
+            fork.submit(upper(), "slow:20000:reclaim-me");
+            fork.seal();
+            awaitTrue("pod executing slow task", () -> workerPods(queue).stream()
+                    .anyMatch(p -> podLog(p).contains("executing:slow:20000:reclaim-me")), 120);
+            String victim = workerPods(queue).stream()
+                    .filter(p -> podLog(p).contains("executing:slow:20000:reclaim-me"))
+                    .findFirst().orElseThrow().getMetadata().getName();
+            // Kill the pod mid-execution; the Job controller creates a
+            // replacement pod, which reclaims the task after lease expiry.
+            client.pods().inNamespace(ns).withName(victim).delete();
+            var joined = fork.join(Duration.ofSeconds(240));
+            assertEquals(List.of("RECLAIM-ME"),
+                    joined.results().stream().map(r -> r.value()).toList(),
+                    "reclaimed task must complete exactly once, joined=" + joined);
+            assertTrue(joined.failures().isEmpty(), "no failures expected: " + joined.failures());
+            awaitTrue("replacement pod exists", () -> workerPods(queue).stream()
+                    .anyMatch(p -> !p.getMetadata().getName().equals(victim)), 60);
+        } finally {
+            engine.close();
+        }
+        awaitJobsGone(queue);
+    }
+
+    @Test
+    void fiftyTasksCompleteAcrossPods() throws Exception {
+        String queue = newQueue();
+        TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
+                env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"), Map.of());
+        try {
+            engine.start();
+            var fork = engine.fork(ForkOptions.defaults("e2e-scale-fork"));
+            List<String> inputs = IntStream.range(0, 50).mapToObj(i -> "task-" + i).toList();
+            for (String in : inputs) fork.submit(upper(), in);
+            fork.seal();
+            var joined = fork.join(Duration.ofSeconds(240));
+            assertEquals(inputs.size(), joined.results().size(),
+                    "all tasks complete, joined=" + joined.state() + " failures=" + joined.failures());
+            var got = joined.results().stream().map(r -> (String) r.value()).collect(Collectors.toSet());
+            assertEquals(inputs.stream().map(s -> s.toUpperCase(java.util.Locale.ROOT)).collect(Collectors.toSet()), got);
+        } finally {
+            engine.close();
+        }
+        awaitJobsGone(queue);
+    }
+
+    @Test
+    void oneshotWorkersExecuteTasks() throws Exception {
+        String queue = newQueue();
+        TaskEngine engine = newEngine(queue, SpawnMode.LAZY, WorkerKind.ONESHOT,
+                env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"), Map.of());
+        try {
+            engine.start();
+            var fork = engine.fork(ForkOptions.defaults("e2e-oneshot-fork"));
+            fork.submit(upper(), "one");
+            fork.submit(upper(), "shot");
+            fork.seal();
+            engine.requestWorker(WorkerKind.ONESHOT);
+            var joined = fork.join(Duration.ofSeconds(240));
+            assertEquals(List.of("ONE", "SHOT"),
+                    joined.results().stream().map(r -> r.value()).toList(),
+                    "oneshot pods must execute, joined=" + joined);
+            long oneshotJobs = client.batch().v1().jobs().inNamespace(ns)
+                    .withLabel("iw2-queue", queue).withLabel("iw2-kind", "oneshot")
+                    .list().getItems().size();
+            assertTrue(oneshotJobs >= 1, "oneshot worker Jobs must exist, jobs=" + oneshotJobs);
+        } finally {
+            engine.close();
+        }
+        awaitJobsGone(queue);
+    }
+
+    @Test
+    void unpullableWorkerImageLeavesJoinIncomplete() throws Exception {
+        String queue = newQueue();
+        TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
+                "busybox:no-such-tag-taskengine-xyz", Map.of());
+        try {
+            engine.start();
+            var fork = engine.fork(ForkOptions.defaults("e2e-pullfail-fork"));
+            fork.submit(upper(), "hello");
+            fork.seal();
+            var joined = fork.join(Duration.ofSeconds(30));
+            assertNotEquals(JoinState.COMPLETED, joined.state(),
+                    "join must not complete when pods cannot start, joined=" + joined);
+            assertTrue(joined.results().isEmpty(), "no results without workers: " + joined);
+        } finally {
+            engine.close();
+        }
+        awaitJobsGone(queue);
     }
 }
