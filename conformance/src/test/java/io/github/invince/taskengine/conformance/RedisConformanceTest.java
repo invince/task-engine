@@ -138,16 +138,16 @@ class RedisConformanceTest extends AbstractEngineConformanceTest {
         var engineB = TaskEngines.of(factory.of(ops, new LocalWorkerBackendOps()), config.get(), registry, codec);
         try {
             engineA.start();
-            engineB.start();
-            // Keep B out of the initial claim race: A must win the delivery.
-            engineB.pause();
             var fork = engineA.fork(ForkOptions.defaults("tck-fence"));
             fork.submit(slow, "x");
             fork.seal();
             assertTrue(firstStarted.await(15, TimeUnit.SECONDS), "A handler must be running");
             // A dies: renewer stops, lease idle grows past visibility.
+            // B starts only now: starting it earlier races A for the initial
+            // claim, and if B's sole worker wins it sits frozen in the handler
+            // (concurrency=1) so nobody is left to reclaim (60s timeout on CI).
             engineA.close();
-            engineB.resume();
+            engineB.start();
             assertTrue(secondExecuted.await(60, TimeUnit.SECONDS),
                     "B must reclaim the delivery and execute the task");
             releaseFirst.countDown();
