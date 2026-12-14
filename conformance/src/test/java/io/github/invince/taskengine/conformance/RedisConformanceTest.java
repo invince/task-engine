@@ -168,6 +168,140 @@ class RedisConformanceTest extends AbstractEngineConformanceTest {
     }
 
     /**
+     * Reclaim window (docs/03 §13): B has XAUTOCLAIMed the delivery (PEL
+     * ownership transferred, attempt fenced at claim time) but is frozen
+     * before onStart registration via the claim hook. In that window the
+     * stale owner A must not be able to renew (steal PEL back), settle the
+     * task with its stale attempt, or ack-delete B's PEL entry. After the
+     * window opens, B registers, executes and settles exactly once.
+     */
+    @Test
+    void reclaimWindowStaleOwnerCannotRenewSettleOrAck() throws Exception {
+        String queue = queue("fence-window");
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch aReturned = new CountDownLatch(1);
+        CountDownLatch secondExecuted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch bClaimed = new CountDownLatch(1);
+        CountDownLatch releaseBClaim = new CountDownLatch(1);
+        AtomicInteger executions = new AtomicInteger();
+        var slow = TaskType.of("tck.fenced", String.class, String.class, (in, ctx) -> {
+            int n = executions.incrementAndGet();
+            if (n == 1) {
+                firstStarted.countDown();
+                boolean released = false;
+                while (!released) {
+                    try {
+                        released = releaseFirst.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        // frozen worker does not notice
+                    }
+                }
+                aReturned.countDown();
+                return "stale-first";
+            }
+            secondExecuted.countDown();
+            return "fresh-second";
+        });
+        var registry = HandlerRegistry.of(slow);
+        var codec = JacksonCodec.cbor();
+        Map<String, Class<?>> inputTypes = Map.of("tck.fenced", String.class);
+        Map<String, Class<?>> resultTypes = Map.of("tck.fenced", String.class);
+        var pool = new JedisPool(REDIS.getHost(), REDIS.getMappedPort(6379));
+        var ops = new RedisTaskBackendOps(pool, codec, inputTypes, resultTypes,
+                RedisBackendConfig.builder(queue)
+                        .visibilityTimeout(Duration.ofMillis(800))
+                        .waitReplicas(0)
+                        .promotionInterval(Duration.ofMillis(50))
+                        .build());
+        var factory = new StandardEngineBackendFactory();
+        java.util.function.Supplier<EngineConfig> config = () -> EngineConfig.builder()
+                .queue(queue)
+                .role(Role.FULL)
+                .spawnMode(SpawnMode.EAGER)
+                .concurrency(1)
+                .claimTimeout(Duration.ofMillis(100))
+                .visibilityTimeout(Duration.ofMillis(800))
+                .joinPollInterval(Duration.ofMillis(10))
+                .build();
+        var engineA = TaskEngines.of(factory.of(ops, new LocalWorkerBackendOps()), config.get(), registry, codec);
+        var engineB = TaskEngines.of(factory.of(ops, new LocalWorkerBackendOps()), config.get(), registry, codec);
+        var deliveryA = new java.util.concurrent.atomic.AtomicReference<io.github.invince.taskengine.model.Delivery>();
+        var deliveryB = new java.util.concurrent.atomic.AtomicReference<io.github.invince.taskengine.model.Delivery>();
+        var armBarrier = new java.util.concurrent.atomic.AtomicBoolean(false);
+        RedisTaskBackendOps.afterClaimHookForTest = delivery -> {
+            if (deliveryA.compareAndSet(null, delivery)) return;
+            if (armBarrier.get()) {
+                deliveryB.set(delivery);
+                bClaimed.countDown();
+                try {
+                    releaseBClaim.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        String streamKey = "iw2:{" + queue + "}:stream:normal";
+        try {
+            engineA.start();
+            var fork = engineA.fork(ForkOptions.defaults("tck-fence-window"));
+            fork.submit(slow, "x");
+            fork.seal();
+            assertTrue(firstStarted.await(15, TimeUnit.SECONDS), "A handler must be running");
+            assertTrue(deliveryA.get() != null, "A delivery captured by claim hook");
+            engineA.close(); // renewer stops; handler thread stays frozen on releaseFirst
+            armBarrier.set(true);
+            engineB.start();
+            assertTrue(bClaimed.await(60, TimeUnit.SECONDS), "B must reclaim (XAUTOCLAIM) the delivery");
+            assertTrue(deliveryB.get() != null, "B delivery captured by claim hook");
+
+            java.util.function.Supplier<String> pelOwner = () -> {
+                try (var jedis = new redis.clients.jedis.Jedis(REDIS.getHost(), REDIS.getMappedPort(6379))) {
+                    var pending = jedis.xpending(streamKey, "workers",
+                            redis.clients.jedis.params.XPendingParams.xPendingParams(
+                                    deliveryA.get().deliveryId(), deliveryA.get().deliveryId(), 1));
+                    return pending == null || pending.isEmpty() ? null : pending.get(0).getConsumerName();
+                }
+            };
+            assertEquals(deliveryB.get().consumerId(), pelOwner.get(), "PEL ownership must be B's after reclaim");
+
+            // Stale owner tries to renew: must not steal the entry back.
+            ops.renew(deliveryA.get());
+            assertEquals(deliveryB.get().consumerId(), pelOwner.get(),
+                    "stale renew must not steal PEL ownership back from B");
+
+            // Stale owner finishes and tries to settle + ack: both fenced.
+            releaseFirst.countDown();
+            assertTrue(aReturned.await(15, TimeUnit.SECONDS), "A handler must return its stale result");
+            Thread.sleep(700); // let A's worker attempt settle/ack
+            assertEquals(deliveryB.get().consumerId(), pelOwner.get(),
+                    "stale ack must not delete B's PEL entry");
+            var midJoin = fork.join(Duration.ofMillis(100));
+            assertTrue(midJoin.results().isEmpty(),
+                    "stale result must not settle the fork in the window: " + midJoin);
+
+            // Open the window: B registers, executes and settles exactly once.
+            armBarrier.set(false);
+            releaseBClaim.countDown();
+            assertTrue(secondExecuted.await(60, TimeUnit.SECONDS), "B must execute after registration");
+            var joined = fork.join(Duration.ofSeconds(15));
+            assertEquals(List.of("fresh-second"),
+                    joined.results().stream().map(r -> r.value()).toList(),
+                    "B must settle exactly once with its own result: " + joined);
+            assertEquals(0, joined.failures().size());
+            assertEquals(0, joined.pending(), "nothing may remain pending");
+            assertEquals(2, executions.get());
+        } finally {
+            RedisTaskBackendOps.afterClaimHookForTest = null;
+            releaseFirst.countDown();
+            releaseBClaim.countDown();
+            try { engineA.close(); } catch (RuntimeException ignored) {}
+            try { engineB.close(); } catch (RuntimeException ignored) {}
+            pool.close();
+        }
+    }
+
+    /**
      * C22 (docs/04 poison): a corrupt-payload stream entry must be
      * dead-lettered by the claim path (errorCode=POISON) and must not block
      * subsequent valid work on the same queue.

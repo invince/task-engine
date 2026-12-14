@@ -62,7 +62,8 @@ class MonitorIntegrationTest {
             fork.submit(type, "bad");
             fork.seal();
             var joined = fork.join(Duration.ofSeconds(30));
-            assertEquals(2, joined.results().size(), label + " joined=" + joined);
+            assertEquals(2, joined.results().size(), label + " joined=" + joined
+                    + " flakyCalls=" + flakyCalls.get() + " forkStatus=" + fork.status());
             assertEquals(1, joined.failures().size(), label);
 
             var snap = ops.snapshot(queue, null);

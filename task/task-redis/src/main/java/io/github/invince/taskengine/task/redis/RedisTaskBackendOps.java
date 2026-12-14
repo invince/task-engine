@@ -174,6 +174,15 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         }
     }
 
+    /**
+     * Test seam (cf. LocalFaults): when set, invoked inside {@link #claim}
+     * after a delivery has been claimed (and fenced, see below) but before
+     * {@code claim()} returns — i.e. after PEL ownership transferred to this
+     * consumer, before the ledger's onStart registration. Tests use it to
+     * freeze the reclaim window deterministically. Null in production.
+     */
+    public static volatile java.util.function.Consumer<Delivery> afterClaimHookForTest;
+
     // --- delivery ---
     @Override
     public Delivery claim(ClaimRequest request) throws InterruptedException {
@@ -182,10 +191,10 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         while (true) {
             for (String lane : lanes) {
                 Delivery d = tryClaimLaneOnce(lane, request);
-                if (d != null) return d;
+                if (d != null) { runAfterClaimHook(d); return d; }
             }
             Delivery reclaimed = tryReclaimOnce(lanes, request);
-            if (reclaimed != null) return reclaimed;
+            if (reclaimed != null) { runAfterClaimHook(reclaimed); return reclaimed; }
             long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
             if (remainingMs <= 0) return null;
             Thread.sleep(Math.min(20, remainingMs));
@@ -206,7 +215,9 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
             try {
                 Envelope env = fromFields(entry.getFields());
                 long delivered = deliveredCount(jedis, lane, entry.getID().toString());
-                return new Delivery(env, entry.getID().toString(), (int) delivered, request.consumerId());
+                var delivery = new Delivery(env, entry.getID().toString(), (int) delivered, request.consumerId());
+                fenceClaim(jedis, delivery);
+                return delivery;
             } catch (RuntimeException poison) {
                 deadLetterRaw(jedis, entry);
                 jedis.xack(lane, config.consumerGroup(), entry.getID());
@@ -228,7 +239,9 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                         try {
                             Envelope env = fromFields(entry.getFields());
                             long delivered = deliveredCount(jedis, lane, entry.getID().toString());
-                            return new Delivery(env, entry.getID().toString(), (int) delivered, request.consumerId());
+                            var delivery = new Delivery(env, entry.getID().toString(), (int) delivered, request.consumerId());
+                            fenceClaim(jedis, delivery);
+                            return delivery;
                         } catch (RuntimeException poison) {
                             deadLetterRaw(jedis, entry);
                             jedis.xack(lane, config.consumerGroup(), entry.getID());
@@ -253,6 +266,58 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         return 1;
     }
 
+    private void runAfterClaimHook(Delivery delivery) {
+        var hook = afterClaimHookForTest;
+        if (hook != null) hook.accept(delivery);
+    }
+
+    /**
+     * Fence a just-claimed delivery at claim time (not only at onStart):
+     * bump the task record's attempt to this delivery's effective attempt
+     * and stamp the new owner, CAS-guarded. Between XAUTOCLAIM transferring
+     * PEL ownership and the ledger's onStart registration, the previous
+     * owner could otherwise still settle with its stale attempt — the
+     * record would not learn about the reclaim until too late. Terminal
+     * records are left untouched (onStart fencing discards the delivery).
+     */
+    private void fenceClaim(Jedis jedis, Delivery delivery) {
+        int effective = Math.max(delivery.envelope().attempt(), delivery.deliveryCount());
+        String key = tasksKey(delivery.envelope().forkId());
+        String field = delivery.envelope().taskId().value();
+        for (int attemptTry = 0; attemptTry < 5; attemptTry++) {
+            jedis.watch(key);
+            try {
+                String raw = jedis.hget(key, field);
+                if (raw == null) return;
+                TaskRecord rec = decodeTaskRecord(field, raw);
+                if (rec.attempt() >= effective
+                        || rec.state() == TaskState.SUCCEEDED || rec.state() == TaskState.FAILED
+                        || rec.state() == TaskState.CANCELLED || rec.state() == TaskState.DEAD_LETTERED) {
+                    return;
+                }
+                var bumped = new TaskRecord(rec.taskId(), rec.state(), effective, rec.sequence(),
+                        rec.typeId(), rec.idempotencyKey(), rec.error(), rec.visibleAt(),
+                        delivery.consumerId(), rec.startedAt(), rec.finishedAt(),
+                        rec.cancelRequested(), rec.route());
+                var tx = jedis.multi();
+                tx.hset(key, field, encodeTaskRecord(bumped));
+                if (tx.exec() != null) return;
+            } finally {
+                jedis.unwatch();
+            }
+        }
+    }
+
+    /** Current PEL owner of a stream entry, or null when not pending. */
+    private String pendingOwner(Jedis jedis, String lane, String entryId) {
+        try {
+            var pending = jedis.xpending(lane, config.consumerGroup(),
+                    XPendingParams.xPendingParams(entryId, entryId, 1));
+            if (pending != null && !pending.isEmpty()) return pending.get(0).getConsumerName();
+        } catch (RuntimeException ignored) {}
+        return null;
+    }
+
     private String laneOf(Envelope env) {
         return streamKey(env.priority() == null ? Priority.NORMAL : env.priority());
     }
@@ -260,8 +325,14 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     @Override
     public void renew(Delivery delivery) {
         withJedis(jedis -> {
-            jedis.xclaim(laneOf(delivery.envelope()), config.consumerGroup(), delivery.consumerId(), 0,
-                    XClaimParams.xClaimParams(), new StreamEntryID(delivery.deliveryId()));
+            // Only the current PEL owner may refresh the lease idle timer;
+            // XCLAIM with min-idle 0 would otherwise steal the entry back
+            // from a consumer that legitimately reclaimed it.
+            String owner = pendingOwner(jedis, laneOf(delivery.envelope()), delivery.deliveryId());
+            if (delivery.consumerId().equals(owner)) {
+                jedis.xclaim(laneOf(delivery.envelope()), config.consumerGroup(), delivery.consumerId(), 0,
+                        XClaimParams.xClaimParams(), new StreamEntryID(delivery.deliveryId()));
+            }
             return null;
         });
     }
@@ -269,7 +340,13 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     @Override
     public void ack(Delivery delivery) {
         withJedis(jedis -> {
-            jedis.xack(laneOf(delivery.envelope()), config.consumerGroup(), new StreamEntryID(delivery.deliveryId()));
+            // XACK removes the PEL entry regardless of caller: a stale owner
+            // acking its discarded delivery must not delete the entry the
+            // new owner is about to execute (it would never be redelivered).
+            String owner = pendingOwner(jedis, laneOf(delivery.envelope()), delivery.deliveryId());
+            if (owner == null || delivery.consumerId().equals(owner)) {
+                jedis.xack(laneOf(delivery.envelope()), config.consumerGroup(), new StreamEntryID(delivery.deliveryId()));
+            }
             return null;
         });
     }
