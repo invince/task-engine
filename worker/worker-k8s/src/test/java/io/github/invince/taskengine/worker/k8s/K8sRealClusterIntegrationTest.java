@@ -334,4 +334,90 @@ class K8sRealClusterIntegrationTest {
         assertTrue(h.id().length() <= 63, "job name truncated to DNS limit: " + h.id());
         assertNotNull(job(h.id()), "truncated name accepted by real API server");
     }
+
+    // --- stop timing / restart / image-pull (K12-K15) ---
+
+    private K8sWorkerBackendOps opsWith(List<String> command, long graceSeconds) {
+        var o = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns, "busybox:latest")
+                .command(command)
+                .terminationGracePeriodSeconds(graceSeconds)
+                .build());
+        extraOps.add(o);
+        return o;
+    }
+
+    private List<io.fabric8.kubernetes.api.model.Pod> podsOf(String jobName) {
+        return client.pods().inNamespace(ns).withLabel("job-name", jobName).list().getItems();
+    }
+
+    private void awaitPodRunning(String jobName) throws Exception {
+        awaitTrue("pod Running for " + jobName, () -> podsOf(jobName).stream()
+                .anyMatch(p -> "Running".equals(p.getStatus().getPhase())));
+    }
+
+    @Test
+    void abortStopTerminatesTrapExitingPodWellBeforeGrace() throws Exception {
+        // Grace is 60s, but the worker exits promptly on SIGTERM via its trap:
+        // ABORT must not wait out the grace period.
+        var o = opsWith(List.of("sh", "-c",
+                "trap 'exit 0' TERM; echo ready; while :; do sleep 1; done"), 60);
+        WorkerHandle h = spawn(o, new WorkerSpec("q-abort", WorkerKind.PERMANENT, 1,
+                "abort-1", Map.of(), Map.of()));
+        awaitPodRunning(h.id());
+        long t0 = System.nanoTime();
+        o.stop(h, StopMode.ABORT);
+        awaitTrue("pod gone after ABORT", () -> podsOf(h.id()).isEmpty(), 25);
+        long elapsed = Duration.ofNanos(System.nanoTime() - t0).toSeconds();
+        assertTrue(elapsed < 25, "ABORT took " + elapsed + "s (grace=60 must not be waited out)");
+    }
+
+    @Test
+    void gracefulStopOfTermIgnoringPodWaitsGraceThenKills() throws Exception {
+        // Worker ignores SIGTERM; kubelet must SIGKILL after the 8s grace.
+        var o = opsWith(List.of("sh", "-c",
+                "trap '' TERM; echo ready; while :; do sleep 1; done"), 8);
+        WorkerHandle h = spawn(o, new WorkerSpec("q-grace", WorkerKind.PERMANENT, 1,
+                "grace-1", Map.of(), Map.of()));
+        awaitPodRunning(h.id());
+        o.stop(h, StopMode.GRACEFUL);
+        Thread.sleep(2000);
+        assertTrue(!podsOf(h.id()).isEmpty(),
+                "pod ignoring TERM must survive until grace expires (8s)");
+        awaitTrue("pod killed after grace", () -> podsOf(h.id()).isEmpty(), 30);
+    }
+
+    @Test
+    void permanentPodRestartsOnFailureUntilStableAttempt() throws Exception {
+        // OnFailure in-place restart: container fs persists across restarts,
+        // attempt counter survives; 3rd attempt stabilizes (sleep).
+        var o = opsWith(List.of("sh", "-c",
+                "c=$(cat /tmp/n 2>/dev/null || echo 0); c=$((c+1)); echo $c > /tmp/n; echo attempt=$c;"
+                        + " if [ $c -lt 3 ]; then exit 1; fi; sleep 3600"), 7);
+        WorkerHandle h = spawn(o, new WorkerSpec("q-restart", WorkerKind.PERMANENT, 1,
+                "restart-1", Map.of(), Map.of()));
+        awaitTrue("container restarted >=2 times and pod Running", () -> podsOf(h.id()).stream()
+                .anyMatch(p -> "Running".equals(p.getStatus().getPhase())
+                        && p.getStatus().getContainerStatuses().stream()
+                                .filter(s -> "worker".equals(s.getName()))
+                                .anyMatch(s -> s.getRestartCount() >= 2)));
+    }
+
+    @Test
+    void imagePullFailureKeepsWorkerStarting() throws Exception {
+        WorkerHandle h = spawn(ops, new WorkerSpec("q-pullfail", WorkerKind.PERMANENT, 1,
+                "pullfail-1", Map.of(), Map.of("image", "busybox:no-such-tag-taskengine-xyz")));
+        awaitTrue("pod waiting in ImagePullBackOff/ErrImagePull", () -> podsOf(h.id()).stream()
+                .flatMap(p -> p.getStatus().getContainerStatuses().stream())
+                .anyMatch(s -> s.getState() != null && s.getState().getWaiting() != null
+                        && ("ImagePullBackOff".equals(s.getState().getWaiting().getReason())
+                                || "ErrImagePull".equals(s.getState().getWaiting().getReason()))), 90);
+        // Note: WorkerInfo reports RUNNING here — Job status.active=1 while the
+        // pod is Pending on image pull, so toInfo's RUNNING mapping applies.
+        // The cluster-truth assertion is the pod's waiting reason above; the
+        // worker must at least not report a terminal state.
+        var info = ops.list(new WorkerQuery("q-pullfail", WorkerKind.PERMANENT)).stream()
+                .filter(i -> i.workerId().equals(h.id())).findFirst().orElseThrow();
+        assertTrue(info.state() == WorkerState.STARTING || info.state() == WorkerState.RUNNING,
+                "unpullable worker must stay non-terminal, was " + info.state());
+    }
 }

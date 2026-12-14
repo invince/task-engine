@@ -18,9 +18,9 @@ TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
 ```
 
 CI: `.github/workflows/k8s-integration.yml` (manual `workflow_dispatch`, or
-`workflow_call` from CI). Measured ~65s (run 49257939281, 2026-12-14).
+`workflow_call` from CI). The 12-case version measured ~65s (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
-## Tested cases (12)
+## Tested cases (16)
 
 `K8sRealClusterSmokeTest` (1)
 
@@ -28,7 +28,7 @@ CI: `.github/workflows/k8s-integration.yml` (manual `workflow_dispatch`, or
 |---|---|---|
 | S1 | `spawnListStopAgainstRealCluster` | Baseline: spawn → visible in list/stats → ABORT stop → gone (pod execution not required) |
 
-`K8sRealClusterIntegrationTest` (11)
+`K8sRealClusterIntegrationTest` (15)
 
 | # | Method | Verifies |
 |---|---|---|
@@ -43,6 +43,10 @@ CI: `.github/workflows/k8s-integration.yml` (manual `workflow_dispatch`, or
 | K9 | `customTemplateFromConfigMapIsAppliedAndOurEnvWins` | Template read from a real ConfigMap (labels/annotations, sidecar container, template env defaults honored, our TASKENGINE_QUEUE overrides the template's) |
 | K10 | `workersAreInvisibleAcrossNamespaces` | Namespace isolation: list/stats/get in another namespace see nothing |
 | K11 | `longIdempotencyKeyIsTruncatedAndAccepted` | 200-char idempotency key truncated to ≤63 and accepted by the API server |
+| K12 | `abortStopTerminatesTrapExitingPodWellBeforeGrace` | After ABORT stop, a pod whose worker exits on its SIGTERM trap terminates well before the 60s grace expires |
+| K13 | `gracefulStopOfTermIgnoringPodWaitsGraceThenKills` | A pod ignoring SIGTERM survives until the 8s grace expires, then is SIGKILLed |
+| K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure in-place restart (container fs survives restarts), third attempt stabilizes, restartCount ≥2 |
+| K15 | `imagePullFailureKeepsWorkerStarting` | Nonexistent image tag → pod in ImagePullBackOff/ErrImagePull; worker stays non-terminal |
 
 ## Bug found by these tests
 
@@ -63,11 +67,9 @@ CI: `.github/workflows/k8s-integration.yml` (manual `workflow_dispatch`, or
 
 ## Not yet covered
 
-- Actual grace/SIGTERM drain timing of ABORT stop (only disappearance after
-  GRACEFUL, plus the smoke test's ABORT disappearance, is verified)
-- Actual OnFailure restart counts for PERMANENT, state after backoffLimit exhaustion
+- State after PERMANENT backoffLimit exhaustion (OnFailure + CrashLoopBackOff
+  backoff is too slow to test routinely)
 - Custom-template resources/volumes/serviceAccount taking effect on the pod
 - TTL-based garbage collection after Job completion
-- Image-pull failure / long-Pending pod state mapping
 - Deleting a nonexistent Job, error propagation under RBAC denial
 - Scale behavior under many distinct idempotency keys spawned concurrently

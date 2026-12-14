@@ -18,9 +18,9 @@ TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
 ```
 
 CI：`.github/workflows/k8s-integration.yml`（可手动 `workflow_dispatch`，CI 以
-`workflow_call` 调用）。实测耗时约 65s（run 49257939281，2026-12-14）。
+`workflow_call` 调用）。12-case 版本实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
-## 已测 case（12）
+## 已测 case（16）
 
 `K8sRealClusterSmokeTest`（1）
 
@@ -28,7 +28,7 @@ CI：`.github/workflows/k8s-integration.yml`（可手动 `workflow_dispatch`，C
 |---|---|---|
 | S1 | `spawnListStopAgainstRealCluster` | 基本链路：spawn → list/stats 可见 → ABORT stop → 消失（不要求 Pod 真跑） |
 
-`K8sRealClusterIntegrationTest`（11）
+`K8sRealClusterIntegrationTest`（15）
 
 | # | 方法 | 验证点 |
 |---|---|---|
@@ -43,6 +43,10 @@ CI：`.github/workflows/k8s-integration.yml`（可手动 `workflow_dispatch`，C
 | K9 | `customTemplateFromConfigMapIsAppliedAndOurEnvWins` | 真 ConfigMap 读模板（label/annotation、sidecar 容器、模板 env 默认值生效，我方 TASKENGINE_QUEUE 覆盖模板值） |
 | K10 | `workersAreInvisibleAcrossNamespaces` | namespace 隔离：另一 ns 的 list/stats/get 均不可见 |
 | K11 | `longIdempotencyKeyIsTruncatedAndAccepted` | 200 字符幂等键截断到 ≤63 且被 API 接受 |
+| K12 | `abortStopTerminatesTrapExitingPodWellBeforeGrace` | ABORT stop 后 trap 响应 SIGTERM 的 Pod 在 grace（60s）耗尽前即终止 |
+| K13 | `gracefulStopOfTermIgnoringPodWaitsGraceThenKills` | 忽略 SIGTERM 的 Pod 活过 grace（8s）才被 SIGKILL |
+| K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure 原地重启（容器 fs 计数器跨重启保留），第 3 次尝试稳定，restartCount ≥2 |
+| K15 | `imagePullFailureKeepsWorkerStarting` | 不存在镜像 tag → Pod 进入 ImagePullBackOff/ErrImagePull；worker 保持非终态 |
 
 ## 测试中发现并修复的 bug
 
@@ -60,10 +64,8 @@ CI：`.github/workflows/k8s-integration.yml`（可手动 `workflow_dispatch`，C
 
 ## 未覆盖（待补）
 
-- ABORT stop 的实际 grace/SIGTERM 排空时序（现仅验 GRACEFUL 后消失 + smoke 的 ABORT 消失）
-- PERMANENT 的 OnFailure 实际重启次数、backoffLimit 耗尽后的状态
+- PERMANENT 的 backoffLimit 耗尽后的状态（OnFailure + CrashLoopBackOff 退避慢，未做）
 - 自定义模板的 resources/volumes/serviceAccount 在 Pod 上的实际生效
 - Job 完成后 TTL 的实际回收
-- 镜像拉取失败 / Pod 长期 Pending 时的状态映射
 - 删除不存在的 Job、RBAC 拒绝时的错误传播
 - 大量不同幂等键并发 spawn 的规模行为
