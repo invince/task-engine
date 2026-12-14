@@ -466,8 +466,10 @@ public abstract class AbstractEngineConformanceTest {
         assertTrue(drained.drained(),
                 "drain must process queued + delayed-retry work to empty, got " + drained
                         + " attempts=" + attempts.get() + " status=" + engine.status());
-        assertEquals(List.of("ok"), fork.join(Duration.ofSeconds(5)).results().stream()
-                .map(r -> r.value()).toList());
+        var drainJoined = fork.join(Duration.ofSeconds(5));
+        assertEquals(List.of("ok"), drainJoined.results().stream()
+                .map(r -> r.value()).toList(),
+                "drain join=" + drainJoined + " attempts=" + attempts.get() + " status=" + engine.status());
         assertEquals(2, attempts.get());
     }
     // #15 (partial): drain also waits for already in-flight handlers to settle.

@@ -282,29 +282,35 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
      */
     private void fenceClaim(Jedis jedis, Delivery delivery) {
         int effective = Math.max(delivery.envelope().attempt(), delivery.deliveryCount());
-        String key = tasksKey(delivery.envelope().forkId());
-        String field = delivery.envelope().taskId().value();
-        for (int attemptTry = 0; attemptTry < 5; attemptTry++) {
-            jedis.watch(key);
-            try {
-                String raw = jedis.hget(key, field);
-                if (raw == null) return;
-                TaskRecord rec = decodeTaskRecord(field, raw);
-                if (rec.attempt() >= effective
-                        || rec.state() == TaskState.SUCCEEDED || rec.state() == TaskState.FAILED
-                        || rec.state() == TaskState.CANCELLED || rec.state() == TaskState.DEAD_LETTERED) {
-                    return;
-                }
-                var bumped = new TaskRecord(rec.taskId(), rec.state(), effective, rec.sequence(),
-                        rec.typeId(), rec.idempotencyKey(), rec.error(), rec.visibleAt(),
-                        delivery.consumerId(), rec.startedAt(), rec.finishedAt(),
-                        rec.cancelRequested(), rec.route());
-                var tx = jedis.multi();
-                tx.hset(key, field, encodeTaskRecord(bumped));
-                if (tx.exec() != null) return;
-            } finally {
-                jedis.unwatch();
-            }
+        // Single-roundtrip Lua CAS: WATCH/MULTI on the shared tasks hash
+        // would conflict constantly under concurrent load (every apply
+        // touches it) and stall claim() in retries.
+        String script = """
+                local raw = redis.call('HGET', KEYS[1], ARGV[1])
+                if not raw then return 0 end
+                local rec = cjson.decode(raw)
+                local st = tostring(rec.state or '')
+                if st == 'SUCCEEDED' or st == 'FAILED' or st == 'CANCELLED' or st == 'DEAD_LETTERED' then return 0 end
+                if tonumber(rec.attempt or 0) >= tonumber(ARGV[2]) then return 0 end
+                rec.attempt = tonumber(ARGV[2])
+                rec.owner = ARGV[3]
+                redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(rec))
+                return 1
+                """;
+        try {
+            jedis.eval(script, List.of(tasksKey(delivery.envelope().forkId())),
+                    List.of(delivery.envelope().taskId().value(),
+                            Integer.toString(effective), delivery.consumerId()));
+        } catch (redis.clients.jedis.exceptions.JedisConnectionException e) {
+            // Broken connection (e.g. stale pooled socket after broker
+            // restart): let withJedis destroy it and the caller retry on a
+            // fresh connection. Swallowing here would return the dead
+            // connection to the pool as healthy and wedge recovery.
+            throw e;
+        } catch (RuntimeException e) {
+            // Best-effort fence for other failures: must never lose the
+            // delivery — in particular it must not fall into the claim
+            // path's poison handling. onStart fencing still applies.
         }
     }
 

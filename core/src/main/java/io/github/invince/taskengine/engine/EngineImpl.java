@@ -454,7 +454,12 @@ public final class EngineImpl implements TaskEngine {
         while (System.nanoTime() < deadline) {
             supervisor.evaluateDemand();
             status = backend.broker().status();
-            if (status.ready() == 0 && inFlight.get() == 0 && status.delayed() == 0) break;
+            // status.inFlight() (broker PEL) matters: between a broker claim
+            // and registerInFlight there is a window where ready/delayed are
+            // already 0 and the engine counter has not been bumped yet — the
+            // delivery exists only in the PEL. Breaking there would pause
+            // claiming with work still pending.
+            if (status.ready() == 0 && status.inFlight() == 0 && inFlight.get() == 0 && status.delayed() == 0) break;
             try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); interrupted = true; break; }
         }
         paused.set(true);
