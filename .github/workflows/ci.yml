@@ -22,7 +22,14 @@ jobs:
           java-version: '21'
           cache: maven
       - name: Build and test (Testcontainers suites included)
-        run: mvn -B clean test
+        # One retry: Maven Central occasionally answers 429 (rate limit) on
+        # plugin/dependency resolution, which fails the build before any test runs.
+        run: |
+          mvn -B clean test || {
+            echo "::warning::build failed, retrying once (transient Central 429?)"
+            sleep 30
+            mvn -B clean test
+          }
 
   k8s-integration:
     uses: ./.github/workflows/k8s-integration.yml
