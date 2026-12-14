@@ -285,6 +285,22 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
                 throw new ConflictException("fork " + plan.fork() + " version " + r.version
                         + " != expected " + plan.expectedVersion());
             }
+            // Terminal fencing (mirrors the Redis Lua attempt/state checks):
+            // completion-class plans are computed from a snapshot that may be
+            // stale by apply time (duplicate/racing executions). If the task
+            // already reached a terminal state, drop the whole late plan —
+            // otherwise a stale SetTask resurrects the record (e.g. SUCCEEDED
+            // overwritten back to READY) and its UpdateFork delta decrements
+            // pending a second time, settling the fork while the task's
+            // result is filtered out of join snapshots.
+            for (var mutation : plan.mutations()) {
+                if (mutation instanceof TransitionPlan.Mutation.SetTask s) {
+                    var prev = r.tasks.get(s.task());
+                    if (prev != null && isTerminal(prev.state())) {
+                        return new ApplyResult(r.version, plan.sequence());
+                    }
+                }
+            }
             for (var mutation : plan.mutations()) {
                 applyMutation(r, mutation);
             }
@@ -300,6 +316,11 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
             r.lock.unlock();
             if (settledNow) publish("fork:" + plan.fork().value() + ":settled", "settled");
         }
+    }
+
+    private static boolean isTerminal(TaskState s) {
+        return s == TaskState.SUCCEEDED || s == TaskState.FAILED
+                || s == TaskState.CANCELLED || s == TaskState.DEAD_LETTERED;
     }
 
     private void applyMutation(ForkRecord r, TransitionPlan.Mutation mutation) {
