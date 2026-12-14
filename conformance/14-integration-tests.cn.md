@@ -118,7 +118,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | R6 | actuator 真实 HTTP 端到端暴露 | 🟡 端点逻辑已测，未起真实 Web 服务 |
 | R7 | Codec：JSON/CBOR 往返、unicode/嵌套/边界值、畸形/错类型解码 | ✅ `JacksonCodecTest`、`JacksonCodecEdgeCasesTest` |
 | R8 | K8s 后端 fake JobApi（spawn 形状、精确 stop、list/stats） | ✅ `K8sWorkerBackendOpsTest`、`K8sConfigAndOpsExtraTest` |
-| R9 | 真实 K8s 集群 spawn/list/stop | 🟡 `K8sRealClusterSmokeTest` + `K8sRealClusterIntegrationTest`（环境门控，默认跳过） |
+| R9 | 真实 K8s 集群 spawn/list/stop + spec/幂等/状态映射 | ✅ `K8sRealClusterSmokeTest` + `K8sRealClusterIntegrationTest`（环境门控，默认跳过）；清单见 `15-k8s-integration-tests.cn.md` |
 
 ## 7. 性能基线 — `docs/04` §1.3、`docs/13` §9
 

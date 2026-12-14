@@ -124,7 +124,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | R6 | Real HTTP exposure of actuator endpoints end-to-end | 🟡 endpoint logic tested without a web server |
 | R7 | Codec: JSON/CBOR round trips, unicode/nested/edge values, malformed/wrong-type decode | ✅ `JacksonCodecTest`, `JacksonCodecEdgeCasesTest` |
 | R8 | K8s worker backend with fake JobApi (spawn shape, exact stop, list/stats) | ✅ `K8sWorkerBackendOpsTest`, `K8sConfigAndOpsExtraTest` |
-| R9 | Real K8s cluster spawn/list/stop | 🟡 `K8sRealClusterSmokeTest` + `K8sRealClusterIntegrationTest` (env-gated, skipped by default) |
+| R9 | Real K8s cluster spawn/list/stop + spec/idempotency/state mapping | ✅ `K8sRealClusterSmokeTest` + `K8sRealClusterIntegrationTest` (env-gated, skipped by default); inventory in `15-k8s-integration-tests.md` |
 
 ## 7. Performance baseline — `docs/04` §1.3, `docs/13` §9
 

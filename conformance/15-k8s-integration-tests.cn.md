@@ -1,0 +1,69 @@
+# 15 · K8s 真集群集成测试清单
+
+> 记录 `worker-k8s` 模块在真实集群（k3d/k3s）上已测的 case。测试代码在
+> `worker/worker-k8s/src/test/java/io/github/invince/taskengine/worker/k8s/`，
+> 不在 conformance 模块（本文只是清单登记，见 `14-integration-tests.cn.md` §6 R8/R9）。
+> 全部用例由环境变量 `TASKENGINE_K8S_SMOKE=true` 门控，默认 `mvn test` 跳过。
+
+## 运行方式
+
+```bash
+# 本地：装 k3d 后建集群，kubeconfig 指过去即可（不依赖 GitHub）
+k3d cluster create smoke --wait --timeout 120s
+k3d kubeconfig get smoke > /tmp/kubeconfig
+TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
+  mvn -B test -pl worker/worker-k8s -am \
+  -Dtest='io.github.invince.taskengine.worker.k8s.K8sRealCluster*,io.github.invince.taskengine.worker.k8s.*IntegrationTest' \
+  -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+CI：`.github/workflows/k8s-integration.yml`（可手动 `workflow_dispatch`，CI 以
+`workflow_call` 调用）。实测耗时约 65s（run 49257939281，2026-12-14）。
+
+## 已测 case（12）
+
+`K8sRealClusterSmokeTest`（1）
+
+| # | 方法 | 验证点 |
+|---|---|---|
+| S1 | `spawnListStopAgainstRealCluster` | 基本链路：spawn → list/stats 可见 → ABORT stop → 消失（不要求 Pod 真跑） |
+
+`K8sRealClusterIntegrationTest`（11）
+
+| # | 方法 | 验证点 |
+|---|---|---|
+| K1 | `spawnSpecAcceptedByApiServerWithLabelsEnvAndKindSemantics` | API server 接受 Job；label（queue 消毒、kind、managed-by、spec label）、env（TASKENGINE_QUEUE/KIND/WORKER_ID、config/spec env，image/command 不泄漏）、image override、PERMANENT 的 OnFailure/backoffLimit=6/parallelism/completions/TTL/grace |
+| K2 | `oneshotSpecIsNeverRestart` | ONESHOT：backoffLimit=0、restartPolicy=Never、iw2-kind=oneshot |
+| K3 | `spawnIsIdempotentSequentiallyAndConcurrently` | 同一幂等键顺序重复 spawn 与 8 线程并发 spawn 均恰好一个 Job（getJob 短路 + 409 路径） |
+| K4 | `listFiltersByQueueAndKindOnRealLabelSelectors` | 真实 label selector 按 queue（消毒后）/kind 过滤正确 |
+| K5 | `permanentPodActuallyRunsAndStatsReflectIt` | Pod 真到 Running；`stats` actual/running/desired 计数正确；`WorkerInfo.state=RUNNING` |
+| K6 | `oneshotCompletingJobMapsToStopped` | busybox `true` 跑完 → `STOPPED` |
+| K7 | `oneshotFailingJobMapsToLost` | busybox `false` 失败 → `LOST` |
+| K8 | `gracefulStopRemovesJobFromCluster` | GRACEFUL stop 后 Job 从集群消失 |
+| K9 | `customTemplateFromConfigMapIsAppliedAndOurEnvWins` | 真 ConfigMap 读模板（label/annotation、sidecar 容器、模板 env 默认值生效，我方 TASKENGINE_QUEUE 覆盖模板值） |
+| K10 | `workersAreInvisibleAcrossNamespaces` | namespace 隔离：另一 ns 的 list/stats/get 均不可见 |
+| K11 | `longIdempotencyKeyIsTruncatedAndAccepted` | 200 字符幂等键截断到 ≤63 且被 API 接受 |
+
+## 测试中发现并修复的 bug
+
+- `sanitizeLabelValue` 把队列名 `orders!` 消毒成 `orders-`（尾部 `-` 不是合法
+  label 值），真集群返回 422，假单测看不出来。已修：消毒后剥首尾非字母数字，
+  空结果兜底 `unknown`（`worker-k8s/.../K8sWorkerBackendOps.java`）。
+
+## 已知坑
+
+- smoke 与 integration 测试必须用**不同 namespace**：smoke 在 finally 删自己的
+  namespace，Terminating 状态会拒绝新建内容。integration 默认用
+  `taskengine-smoke-it` 并等待 Active。
+- 同一集群重复跑：上一轮的 namespace 还在 Terminating 窗口时会失败，等删除
+  完成或换集群（CI 每次新集群，无此问题）。
+
+## 未覆盖（待补）
+
+- ABORT stop 的实际 grace/SIGTERM 排空时序（现仅验 GRACEFUL 后消失 + smoke 的 ABORT 消失）
+- PERMANENT 的 OnFailure 实际重启次数、backoffLimit 耗尽后的状态
+- 自定义模板的 resources/volumes/serviceAccount 在 Pod 上的实际生效
+- Job 完成后 TTL 的实际回收
+- 镜像拉取失败 / Pod 长期 Pending 时的状态映射
+- 删除不存在的 Job、RBAC 拒绝时的错误传播
+- 大量不同幂等键并发 spawn 的规模行为

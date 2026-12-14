@@ -1,0 +1,73 @@
+# 15 · K8s real-cluster integration test inventory
+
+> Cases verified against a real cluster (k3d/k3s) for the `worker-k8s` module.
+> Test code lives in `worker/worker-k8s/src/test/java/io/github/invince/taskengine/worker/k8s/`,
+> not in the conformance module (this is only the registry; see
+> `14-integration-tests.md` §6 R8/R9). All cases are gated by
+> `TASKENGINE_K8S_SMOKE=true` and skipped by default `mvn test`.
+
+## Running
+
+```bash
+k3d cluster create smoke --wait --timeout 120s
+k3d kubeconfig get smoke > /tmp/kubeconfig
+TASKENGINE_K8S_SMOKE=true KUBECONFIG=/tmp/kubeconfig \
+  mvn -B test -pl worker/worker-k8s -am \
+  -Dtest='io.github.invince.taskengine.worker.k8s.K8sRealCluster*,io.github.invince.taskengine.worker.k8s.*IntegrationTest' \
+  -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+CI: `.github/workflows/k8s-integration.yml` (manual `workflow_dispatch`, or
+`workflow_call` from CI). Measured ~65s (run 49257939281, 2026-12-14).
+
+## Tested cases (12)
+
+`K8sRealClusterSmokeTest` (1)
+
+| # | Method | Verifies |
+|---|---|---|
+| S1 | `spawnListStopAgainstRealCluster` | Baseline: spawn → visible in list/stats → ABORT stop → gone (pod execution not required) |
+
+`K8sRealClusterIntegrationTest` (11)
+
+| # | Method | Verifies |
+|---|---|---|
+| K1 | `spawnSpecAcceptedByApiServerWithLabelsEnvAndKindSemantics` | API server accepts the Job; labels (sanitized queue, kind, managed-by, spec labels), env (TASKENGINE_QUEUE/KIND/WORKER_ID, config/spec env, image/command not leaked), image override, PERMANENT's OnFailure/backoffLimit=6/parallelism/completions/TTL/grace |
+| K2 | `oneshotSpecIsNeverRestart` | ONESHOT: backoffLimit=0, restartPolicy=Never, iw2-kind=oneshot |
+| K3 | `spawnIsIdempotentSequentiallyAndConcurrently` | Same idempotency key: sequential and 8-thread concurrent spawn create exactly one Job (getJob short-circuit + 409 path) |
+| K4 | `listFiltersByQueueAndKindOnRealLabelSelectors` | Real label selectors filter by sanitized queue / kind correctly |
+| K5 | `permanentPodActuallyRunsAndStatsReflectIt` | Pod reaches Running; stats actual/running/desired correct; `WorkerInfo.state=RUNNING` |
+| K6 | `oneshotCompletingJobMapsToStopped` | busybox `true` completion → `STOPPED` |
+| K7 | `oneshotFailingJobMapsToLost` | busybox `false` failure → `LOST` |
+| K8 | `gracefulStopRemovesJobFromCluster` | Job gone from the cluster after GRACEFUL stop |
+| K9 | `customTemplateFromConfigMapIsAppliedAndOurEnvWins` | Template read from a real ConfigMap (labels/annotations, sidecar container, template env defaults honored, our TASKENGINE_QUEUE overrides the template's) |
+| K10 | `workersAreInvisibleAcrossNamespaces` | Namespace isolation: list/stats/get in another namespace see nothing |
+| K11 | `longIdempotencyKeyIsTruncatedAndAccepted` | 200-char idempotency key truncated to ≤63 and accepted by the API server |
+
+## Bug found by these tests
+
+- `sanitizeLabelValue` turned queue `orders!` into `orders-` (a trailing `-`
+  is not a valid label value); the real API server returns 422, invisible to
+  fake unit tests. Fixed: strip non-alphanumeric edges after sanitizing,
+  empty result falls back to `unknown`
+  (`worker-k8s/.../K8sWorkerBackendOps.java`).
+
+## Known pitfalls
+
+- Smoke and integration tests must use **different namespaces**: the smoke
+  test deletes its namespace in a finally block, and a Terminating namespace
+  rejects new content. Integration defaults to `taskengine-smoke-it` and
+  waits for Active.
+- Re-running on the same cluster can hit the previous run's Terminating
+  window; wait for deletion or use a fresh cluster (CI always does).
+
+## Not yet covered
+
+- Actual grace/SIGTERM drain timing of ABORT stop (only disappearance after
+  GRACEFUL, plus the smoke test's ABORT disappearance, is verified)
+- Actual OnFailure restart counts for PERMANENT, state after backoffLimit exhaustion
+- Custom-template resources/volumes/serviceAccount taking effect on the pod
+- TTL-based garbage collection after Job completion
+- Image-pull failure / long-Pending pod state mapping
+- Deleting a nonexistent Job, error propagation under RBAC denial
+- Scale behavior under many distinct idempotency keys spawned concurrently
