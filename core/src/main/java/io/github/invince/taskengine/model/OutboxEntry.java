@@ -8,7 +8,7 @@ import java.util.Objects;
  * terminal transition. The payload is pure data (same rule as Envelope);
  * entryId is the consumer-side idempotency key (at-least-once delivery).
  * Delivery target is resolved by the source engine's per-type outbox
- * binding (see EngineImpl.bindOutboxTarget), not carried by the entry.
+ * the source engine's single outbox target (see TaskEngine.bindOutboxTarget), not carried by the entry.
  */
 public record OutboxEntry(String entryId, TaskId sourceTask, ForkId sourceFork,
                           String typeId, Object payload, Instant createdAt, String chainId) {

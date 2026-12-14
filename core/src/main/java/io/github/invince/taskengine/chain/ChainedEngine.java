@@ -213,8 +213,13 @@ public final class ChainedEngine implements TaskEngine {
     }
 
     @Override
-    public void bindOutboxTarget(String typeId, TaskEngine target) {
-        distinctEngines().forEach(e -> e.bindOutboxTarget(typeId, target));
+    public void bindOutboxTarget(TaskEngine target) {
+        distinctEngines().forEach(e -> e.bindOutboxTarget(target));
+    }
+
+    @Override
+    public void bindChainTarget(String typeId, TaskEngine target) {
+        distinctEngines().forEach(e -> e.bindChainTarget(typeId, target));
     }
 
     @Override
@@ -735,7 +740,7 @@ public final class ChainedEngine implements TaskEngine {
                     throw new IllegalStateException("chain edge target type not registered on target engine: "
                             + link.toTypeId());
                 }
-                source.bindOutboxTarget(link.toTypeId(), target);
+                source.bindChainTarget(link.toTypeId(), target);
             }
             return new ChainedEngine(Map.copyOf(stageEngines), entryStage);
         }
@@ -786,7 +791,7 @@ public final class ChainedEngine implements TaskEngine {
             }
             for (Decl d : decls) {
                 for (String parentTypeId : d.parentTypeIds()) {
-                    engines.get(parentTypeId).bindOutboxTarget(d.entry().type().id(), engines.get(d.entry().type().id()));
+                    engines.get(parentTypeId).bindChainTarget(d.entry().type().id(), engines.get(d.entry().type().id()));
                 }
             }
             var rootDecl = decls.get(0);

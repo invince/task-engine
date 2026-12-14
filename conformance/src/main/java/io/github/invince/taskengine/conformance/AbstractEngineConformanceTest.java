@@ -271,7 +271,7 @@ public abstract class AbstractEngineConformanceTest {
 
         var target = tracked(queue("outbox-target"), HandlerRegistry.of(notify), 2);
         var source = tracked(queue("outbox-source"), HandlerRegistry.of(order), 2);
-        source.bindOutboxTarget(notify.id(), target);
+        source.bindOutboxTarget(target);
         target.start();
         source.start();
 

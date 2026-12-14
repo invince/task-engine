@@ -81,7 +81,7 @@ public final class OutboxDemoApp {
         // resolves the notify engine via the manager and submits there.
         var orderEngine = LocalTaskEngines.local(orderConfig, HandlerRegistry.of(order));
         var notifyEngine = LocalTaskEngines.local(notifyConfig, HandlerRegistry.of(notify));
-        orderEngine.bindOutboxTarget(notify.id(), notifyEngine);
+        orderEngine.bindOutboxTarget(notifyEngine);
         try (EngineManager manager = EngineManager.builder()
                 .engine("demo-outbox-order", orderEngine)
                 .engine("demo-outbox-notify", notifyEngine)

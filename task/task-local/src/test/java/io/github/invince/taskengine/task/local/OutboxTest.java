@@ -67,7 +67,7 @@ class OutboxTest {
                                    TaskType<String, String> targetType) {
         var orderEngine = LocalTaskEngines.local(config(ORDER_Q), HandlerRegistry.of(orderType));
         var notifyEngine = LocalTaskEngines.local(config(NOTIFY_Q), HandlerRegistry.of(targetType));
-        orderEngine.bindOutboxTarget(targetType.id(), notifyEngine);
+        orderEngine.bindOutboxTarget(notifyEngine);
         manager = EngineManager.builder()
                 .engine(ORDER_Q, orderEngine)
                 .engine(NOTIFY_Q, notifyEngine)

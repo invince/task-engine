@@ -1,5 +1,6 @@
 package io.github.invince.taskengine.engine;
 
+import io.github.invince.taskengine.chain.ChainedEngine;
 import io.github.invince.taskengine.api.Outbox;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.model.OutboxEntry;
@@ -63,7 +64,7 @@ final class TaskContextImpl implements TaskContext {
                 // the type is not registered there (or here, for same-engine delivery):
                 // a missing type must surface before the terminal commit, not after.
                 var target = engine.outboxTargetFor(type.id());
-                if ((target instanceof EngineImpl || target instanceof io.github.invince.taskengine.chain.ChainedEngine)
+                if ((target instanceof EngineImpl || target instanceof ChainedEngine)
                         && !target.hasType(type.id())) {
                     throw new IllegalArgumentException("outbox type not registered on target engine: " + type.id());
                 }

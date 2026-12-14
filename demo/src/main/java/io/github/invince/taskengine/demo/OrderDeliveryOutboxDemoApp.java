@@ -30,7 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * into deliver's terminal plan together: either both the DELIVERED state and
  * the notification entry land, or neither does. The notify type is not a
  * chain stage; it is bound as an outbox target on every stage engine via
- * {@code chained.bindOutboxTarget(NOTIFY.id(), notifyEngine)}.
+ * {@code chained.bindOutboxTarget(notifyEngine)}.
  *
  * <p>A {@code bad-*} order fails fatally at charge: the chain stops, deliver
  * never runs, and no notification is emitted — verified by the demo.
@@ -96,7 +96,7 @@ public final class OrderDeliveryOutboxDemoApp {
                 .build();
         // Assembly-time binding: outbox entries of the notify type produced by
         // ANY stage engine are delivered to the notify engine, not to self.
-        chained.bindOutboxTarget(notify.id(), notifyEngine);
+        chained.bindOutboxTarget(notifyEngine);
 
         try (chained) {
             notifyEngine.start();

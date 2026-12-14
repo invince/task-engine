@@ -72,7 +72,10 @@ public final class EngineImpl implements TaskEngine {
     private final String instanceId;
     private ScheduledExecutorService renewer;
     private ScheduledExecutorService outboxRelay;
-    private final Map<String, TaskEngine> outboxTargets = new ConcurrentHashMap<>();
+    /** Single user-outbox target (see TaskEngine.bindOutboxTarget); null = deliver to self. */
+    private volatile TaskEngine outboxTarget;
+    /** Internal chain-continuation routing only (next-stage type -> stage engine). */
+    private final Map<String, TaskEngine> chainTargets = new ConcurrentHashMap<>();
     private volatile OutboxDeliveryListener outboxDeliveryListener;
 
     /** Optional observability hook invoked after relay submits a notification task. */
@@ -155,17 +158,34 @@ public final class EngineImpl implements TaskEngine {
     }
 
     /**
-     * Bind the delivery target for one outbox type: entries of this type are
+     * Bind the single delivery target for user outbox entries: they are
      * delivered to {@code target} instead of this engine. Binding is an
      * assembly-time decision, so a missing/wrong target fails at wiring time.
      */
-    public void bindOutboxTarget(String typeId, TaskEngine target) {
-        outboxTargets.put(Objects.requireNonNull(typeId, "typeId"), Objects.requireNonNull(target, "target"));
+    public void bindOutboxTarget(TaskEngine target) {
+        this.outboxTarget = Objects.requireNonNull(target, "target");
     }
 
+    @Override
+    public void bindChainTarget(String typeId, TaskEngine target) {
+        chainTargets.put(Objects.requireNonNull(typeId, "typeId"), Objects.requireNonNull(target, "target"));
+    }
+
+    /**
+     * Relay/enqueue routing: a type registered as a chain next-stage goes to
+     * that stage engine; anything else goes to the single user outbox target
+     * (or this engine itself when unbound). Chain takes precedence: a type
+     * that is both a stage and the outbox target's type resolves to the stage.
+     */
     TaskEngine outboxTargetFor(String typeId) {
-        var target = outboxTargets.get(typeId);
+        TaskEngine chainTarget = chainTargets.get(typeId);
+        if (chainTarget != null) return chainTarget;
+        TaskEngine target = outboxTarget;
         return target != null ? target : this;
+    }
+
+    TaskEngine outboxTargetFor(OutboxEntry entry) {
+        return outboxTargetFor(entry.typeId());
     }
 
     public EngineImpl(EngineBackend backend, EngineConfig config, HandlerRegistry registry, Codec codec) {
@@ -375,7 +395,7 @@ public final class EngineImpl implements TaskEngine {
     private void deliverOutboxEntry(OutboxEntry entry) {
         // Delivery target: the engine bound for this type at assembly time,
         // or this engine when no binding exists for the type.
-        TaskEngine target = outboxTargets.getOrDefault(entry.typeId(), this);
+        TaskEngine target = outboxTargetFor(entry);
         var foundType = target.findType(entry.typeId());
         if (foundType.isEmpty()) {
             // Poison entry (type not registered on target engine): drop to avoid a spin loop.

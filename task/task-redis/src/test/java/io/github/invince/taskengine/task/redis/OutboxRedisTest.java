@@ -119,7 +119,7 @@ class OutboxRedisTest {
         var notifyBe = new StandardEngineBackendFactory().of(notifyOps, new LocalWorkerBackendOps());
         var notifyEngine = TaskEngines.of(notifyBe, configFor(NOTIFY_Q), HandlerRegistry.of(notify), codec);
 
-        orderEngine.bindOutboxTarget(notify.id(), notifyEngine);
+        orderEngine.bindOutboxTarget(notifyEngine);
         manager = EngineManager.builder()
                 .engine(ORDER_Q, orderEngine)
                 .engine(NOTIFY_Q, notifyEngine)

@@ -210,7 +210,7 @@ public void onSuccess(TaskContext ctx, Object result) {
 - Dedicated collection points exist on `TaskLifecycle`: `onOutboxSuccess` / `onOutboxFailure` run right after `onSuccess` / `onFailure` and before the terminal apply — that is the discoverable place to enqueue; the handler may also call `ctx.outbox()` directly during execution.
 - After successful submission, a relay delivers it, at-least-once; consumers are idempotent by `taskId`;
 - Same queue/same slot can `XADD` directly in the terminal-state script, introducing no extra external MQ.
-- Targeting: the source engine is **bound** at assembly time (`engine.bindOutboxTarget(typeId, targetEngine)`); relay delivery resolves the entry's type through that binding, or to the source engine itself when unbound. Missing type registration on the bound target fails fast at enqueue time, before the terminal commit — never silently after it.
+- Targeting: the source engine is **bound** at assembly time to its single outbox target (`engine.bindOutboxTarget(targetEngine)` — no per-type routing); relay delivery goes to that target, or to the source engine itself when unbound. (Chain continuation routing is internal and separate.) Missing type registration on the bound target fails fast at enqueue time, before the terminal commit — never silently after it.
 - Default engines serve exactly one task type (enforced at construction, see `01`): the order engine and the notify engine above are separate engines on purpose, so their slots and priorities cannot starve each other.
 
 ```mermaid

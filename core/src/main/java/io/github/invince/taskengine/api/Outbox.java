@@ -19,8 +19,9 @@ public interface Outbox {
     /**
      * Record a notification for atomic persistence with this task's terminal
      * state. Delivery target is the source engine's bound outbox engine for
-     * this type (see EngineImpl.bindOutboxTarget), or the source engine
-     * itself when no binding exists for the type.
+     * the source engine's single bound outbox target (see
+     * {@code TaskEngine.bindOutboxTarget}), or the source engine itself
+     * when no target is bound.
      */
     <I, O> void enqueue(TaskType<I, O> type, I input);
 }

@@ -11,7 +11,7 @@ import java.util.function.Function;
  * Internal terminal-hook factory for chain continuation edges: a hook
  * records the next stage as an outbox entry (mapped payload) in the same
  * atomic terminal plan; the source engine's relay then delivers it to the
- * engine bound for the next type (see {@code TaskEngine.bindOutboxTarget})
+ * engine bound for the next type (chain-internal routing, see {@code TaskEngine.bindChainTarget})
  * — after apply, at-least-once, entryId-deduplicated.
  *
  * <p>Package-private on purpose: the public entry points are the

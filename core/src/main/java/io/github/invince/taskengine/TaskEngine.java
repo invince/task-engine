@@ -89,13 +89,20 @@ public interface TaskEngine extends TaskDispatcher, AutoCloseable {
     void requestWorker(WorkerKind kind);
 
     /**
-     * Bind the delivery target for one outbox type: notifications of this
-     * type enqueued by tasks on this engine are delivered to {@code target}
-     * instead of this engine. Assembly-time wiring; unbound types deliver
-     * to this engine itself.
+     * Bind the single delivery target for user outbox notifications: entries
+     * enqueued via {@code ctx.outbox()} by tasks on this engine (non-chain
+     * entries) are delivered to {@code target} instead of this engine.
+     * There is exactly one target — no per-type routing table. Chain
+     * continuation routing is separate (see {@link #bindChainTarget}).
+     * Assembly-time wiring; unbound engines deliver to themselves.
      */
-    default void bindOutboxTarget(String typeId, TaskEngine target) {
+    default void bindOutboxTarget(TaskEngine target) {
         throw new UnsupportedOperationException("outbox target binding is not supported by this TaskEngine implementation");
+    }
+
+    /** Internal chain routing: bind the next-stage target for one chain type. Not user API. */
+    default void bindChainTarget(String typeId, TaskEngine target) {
+        throw new UnsupportedOperationException("chain target binding is not supported by this TaskEngine implementation");
     }
 
     EngineStatus status();
