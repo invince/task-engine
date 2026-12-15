@@ -25,9 +25,9 @@ jobs:
         # One retry: Maven Central occasionally answers 429 (rate limit) on
         # plugin/dependency resolution, which fails the build before any test runs.
         run: |
-          mvn -B clean test || {
+          mvn -B -s .github/maven-settings.xml clean test || {
             echo "::warning::build failed, retrying once (transient Central 429?)"
-            sleep 30
-            mvn -B clean test
+            sleep 60
+            mvn -B -s .github/maven-settings.xml clean test
           }
 

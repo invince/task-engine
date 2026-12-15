@@ -32,7 +32,7 @@ jobs:
           echo "KUBECONFIG=/tmp/kubeconfig" >> "$GITHUB_ENV"
       - name: Build pod-worker image (shaded jar + Docker)
         run: |
-          mvn -B -q package -pl integration-tests -am -DskipTests
+          mvn -B -q -s .github/maven-settings.xml package -pl integration-tests -am -DskipTests
           docker build -f integration-tests/Dockerfile.pod-worker -t taskengine/pod-worker:e2e integration-tests
           k3d image import taskengine/pod-worker:e2e -c smoke
       - name: Real-cluster tests (K8s control plane + Redis/K8s end-to-end)
@@ -40,7 +40,7 @@ jobs:
           TASKENGINE_K8S_SMOKE: 'true'
           TASKENGINE_K8S_E2E: 'true'
         run: >-
-          mvn -B test -pl integration-tests -am
+          mvn -B -s .github/maven-settings.xml test -pl integration-tests -am
           -Dtest='K8sRealCluster*,RedisK8sIntegrationTest'
           -Dsurefire.failIfNoSpecifiedTests=false
       - name: Delete smoke cluster

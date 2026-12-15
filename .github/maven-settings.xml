@@ -1,0 +1,11 @@
+<settings>
+  <!-- Maven Central via Google mirror: repo.maven.apache.org aggressively
+       rate-limits (429) GitHub-hosted runners' shared IPs. -->
+  <mirrors>
+    <mirror>
+      <id>google-maven-central</id>
+      <mirrorOf>central</mirrorOf>
+      <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+    </mirror>
+  </mirrors>
+</settings>
