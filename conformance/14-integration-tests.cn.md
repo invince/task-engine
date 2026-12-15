@@ -11,7 +11,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcont
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-总计（2026-12）：**`src/test` 下声明 275 个测试方法**，另有 **24 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
+总计（2026-12）：**`src/test` 下声明 276 个测试方法**，另有 **24 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
 ## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
@@ -71,7 +71,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | F1 | onSucceed 落账后、ack 前崩溃 → 重投递 | onStart 见终态直接 ack，不重复计数 | ✅ `LocalFaultsTest#crashAfterExecuteRedeliveryDoesNotDoubleCount`（LocalFaults.crashAfterExecute）+ `LocalRestartChaosTest` |
 | F2 | 延迟副本落盘后、ack 前崩溃 | 至多多执行一次、结果只记一次 | ✅ `LocalFaultsTest#crashAfterDelayedCopyWrittenExecutesAtMostOnceMore` |
 | F3 | worker 长 GC/pause → lease 被回收 | 原结果被 fencing 丢弃 | ✅ C20（阻塞 handler + lease 过期模拟） |
-| F4 | Redis 重启（AOF） | 队列存活、fork 不丢 | ✅ `RedisRestartChaosTest` |
+| F4 | Redis 重启（AOF）：冷启动队列存活 + 在线运行中重启恢复 | 队列存活、fork 不丢；同 engine 无需重启即恢复消费延迟重试与新任务 | ✅ `RedisRestartChaosTest`（冷启动 + 在线恢复两例） |
 | F5 | Redis failover / 网络分区 / 慢客户端 | 客户端重试、at-least-once、最终 settle | 🟡 CLIENT PAUSE 模拟分区已测；真 failover/Toxiproxy 待补 |
 | F6 | 本地故障钩子 `LocalFaults.crashAfterExecute/dropNextAck/pauseRenewal/failLedgerWriteOnce` | 每钩子断言：不丢 fork、不重记账、最终 settle | ✅ 已在 `task-local` 实现（`LocalFaults`），由 `LocalFaultsTest` 覆盖（含 ledger 写失败原子重试） |
 | F7 | 时钟偏移 | 只影响 deadline 偏差，不影响顺序/恰一次 | ❌ |
@@ -155,7 +155,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 23 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 3 · `EnginePerfGateTest` 2 |
+| conformance (declared 23 + abstract 24×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 3 · `EnginePerfGateTest` 2 |
 | demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
 | pipeline (1) | `PackageSmokeTest` 1 |
 
