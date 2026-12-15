@@ -27,7 +27,7 @@ Intentionally not part of regular CI (`ci.yml` does not call it); trigger
 manually or run locally as above. The 12-case version measured ~65s in CI
 (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
-## Tested cases (28)
+## Tested cases (29)
 
 `K8sRealClusterSmokeTest` (1)
 
@@ -35,7 +35,7 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 |---|---|---|
 | S1 | `spawnListStopAgainstRealCluster` | Baseline: spawn → visible in list/stats → ABORT stop → gone (pod execution not required) |
 
-`K8sRealClusterIntegrationTest` (22)
+`K8sRealClusterIntegrationTest` (23)
 
 | # | Method | Verifies |
 |---|---|---|
@@ -61,6 +61,7 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | K20 | `stopNonexistentIsNoopAndSpawnIntoMissingNamespaceFails` | Stopping a nonexistent Job does not throw; spawning into a missing namespace fails fast with the API error |
 | K21 | `scaleSpawnManyDistinctKeysConcurrently` | 30 distinct idempotency keys spawned concurrently all land and list |
 | K22 | `permanentBackoffExhaustionMapsToLost` | PERMANENT with backoffLimit=1 repeatedly failing → WorkerInfo=LOST |
+| K23 | `customTemplateVolumesMountAndShareBetweenInitAndWorker` | Template emptyDir really mounts: init container writes a marker, worker reads it at the same mount path (log evidence); volumes/initContainers present in the Pod spec |
 
 `RedisK8sIntegrationTest` (5, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
 
@@ -91,7 +92,6 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 
 ## Not yet covered
 
-- Custom-template volumes actually mounting in the pod
 - Error propagation on RBAC denial (403) (K20 covers only the 404 namespace case)
 - In-pod graceful-drain semantics on SIGTERM (see E-series note: the pod's
   shutdown hook closes its engine and interrupts in-flight work)

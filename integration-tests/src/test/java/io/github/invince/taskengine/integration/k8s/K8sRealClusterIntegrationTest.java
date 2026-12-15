@@ -348,6 +348,15 @@ class K8sRealClusterIntegrationTest {
         return o;
     }
 
+    private String podLog(io.fabric8.kubernetes.api.model.Pod pod) {
+        try {
+            return client.pods().inNamespace(ns).withName(pod.getMetadata().getName())
+                    .inContainer("worker").getLog();
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
     private List<io.fabric8.kubernetes.api.model.Pod> podsOf(String jobName) {
         return client.pods().inNamespace(ns).withLabel("job-name", jobName).list().getItems();
     }
@@ -534,6 +543,49 @@ class K8sRealClusterIntegrationTest {
             assertEquals(n, ids.size());
         }
         awaitTrue("all scale jobs listed", () -> ops.list(new WorkerQuery("q-scale", null)).size() == n, 60);
+    }
+
+    @Test
+    void customTemplateVolumesMountAndShareBetweenInitAndWorker() throws Exception {
+        // emptyDir declared in the template: an init container writes a
+        // marker, the worker container reads it at the same mount path.
+        // The log line proves the volume really mounted and is shared.
+        String templateYaml = """
+                apiVersion: v1
+                kind: PodTemplate
+                metadata:
+                  labels:
+                    team: payments
+                spec:
+                  volumes:
+                  - name: scratch
+                    emptyDir: {}
+                  initContainers:
+                  - name: prep
+                    image: busybox:latest
+                    command: ["sh", "-c", "echo from-init > /data/marker"]
+                    volumeMounts:
+                    - name: scratch
+                      mountPath: /data
+                  containers:
+                  - name: worker
+                    volumeMounts:
+                    - name: scratch
+                      mountPath: /data
+                """;
+        var o = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns, "busybox:latest")
+                .command(List.of("sh", "-c", "echo worker-sees:$(cat /data/marker); sleep 3600"))
+                .templateYaml(templateYaml).build());
+        extraOps.add(o);
+        WorkerHandle h = spawn(o, new WorkerSpec("q-vol", WorkerKind.PERMANENT, 1,
+                "vol-1", Map.of(), Map.of()));
+        awaitTrue("worker read the init container's marker through the shared volume",
+                () -> podsOf(h.id()).stream().anyMatch(p -> podLog(p).contains("worker-sees:from-init")), 90);
+        var pod = podsOf(h.id()).get(0);
+        assertTrue(pod.getSpec().getVolumes().stream().anyMatch(v -> "scratch".equals(v.getName())
+                && v.getEmptyDir() != null), "emptyDir volume present in pod spec");
+        assertTrue(pod.getSpec().getInitContainers().stream()
+                .anyMatch(c -> "prep".equals(c.getName())), "init container present in pod spec");
     }
 
     @Test

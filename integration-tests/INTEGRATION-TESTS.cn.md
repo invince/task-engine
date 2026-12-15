@@ -25,7 +25,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 刻意不进常规 CI（`ci.yml` 不调用），需要时手动触发或本地按上文跑。
 12-case 版本曾在 CI 实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
-## 已测 case（28）
+## 已测 case（29）
 
 `K8sRealClusterSmokeTest`（1）
 
@@ -33,7 +33,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 |---|---|---|
 | S1 | `spawnListStopAgainstRealCluster` | 基本链路：spawn → list/stats 可见 → ABORT stop → 消失（不要求 Pod 真跑） |
 
-`K8sRealClusterIntegrationTest`（22）
+`K8sRealClusterIntegrationTest`（23）
 
 | # | 方法 | 验证点 |
 |---|---|---|
@@ -59,6 +59,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | K20 | `stopNonexistentIsNoopAndSpawnIntoMissingNamespaceFails` | stop 不存在的 Job 不抛；向不存在的 namespace spawn 快速失败（API 错误上抛） |
 | K21 | `scaleSpawnManyDistinctKeysConcurrently` | 30 个不同幂等键并发 spawn 全部落库可列 |
 | K22 | `permanentBackoffExhaustionMapsToLost` | PERMANENT + backoffLimit=1 持续失败 → WorkerInfo=LOST |
+| K23 | `customTemplateVolumesMountAndShareBetweenInitAndWorker` | 模板 emptyDir 真挂载：initContainer 写入 marker、worker 在同一挂载点读到（日志证据），Pod spec 中 volumes/initContainers 齐备 |
 
 `RedisK8sIntegrationTest`（5，端到端，`TASKENGINE_K8S_E2E=true` 门控）
 
@@ -86,6 +87,5 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 
 ## 未覆盖（待补）
 
-- 自定义模板的 volumes 在 Pod 上的实际挂载
 - RBAC 拒绝（403）时的错误传播（K20 只验了 namespace 不存在的 404）
 - Pod 侧优雅排空语义（见上文 E 系列：TERM 时 Pod 内 engine.close 中断 in-flight，属于契约待定）
