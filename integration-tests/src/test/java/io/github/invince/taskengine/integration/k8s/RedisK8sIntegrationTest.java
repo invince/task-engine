@@ -327,7 +327,7 @@ class RedisK8sIntegrationTest {
     @Test
     void gracefulStopDrainsInFlightTaskInPod() throws Exception {
         String queue = newQueue();
-        // Pod spec termination grace is 10s (newEngine); handler sleeps 6s
+        // Pod spec termination grace is 10s (newEngine); handler sleeps 4s
         // and the pod-side drain budget is 8s so it fits with margin.
         TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
                 env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"),
@@ -335,10 +335,10 @@ class RedisK8sIntegrationTest {
         try {
             engine.start();
             var fork = engine.fork(ForkOptions.defaults("e2e-drain-fork"));
-            fork.submit(upper(), "slow:6000:drain-me");
+            fork.submit(upper(), "slow:4000:drain-me");
             fork.seal();
             awaitTrue("pod executing slow task", () -> workerPods(queue).stream()
-                    .anyMatch(p -> podLog(p).contains("executing:slow:6000:drain-me")), 120);
+                    .anyMatch(p -> podLog(p).contains("executing:slow:4000:drain-me")), 120);
             // GRACEFUL stop (abortOnClose=false): K8s deletes the Job, kubelet
             // SIGTERMs the pod; the pod must finish the in-flight handler
             // within grace instead of interrupting it.

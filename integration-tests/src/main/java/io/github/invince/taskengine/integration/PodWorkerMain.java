@@ -108,7 +108,19 @@ public final class PodWorkerMain {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             engine.pause();
             long deadline = System.currentTimeMillis() + graceSeconds * 1000;
-            while (IN_FLIGHT.get() > 0 && System.currentTimeMillis() < deadline) {
+            while (System.currentTimeMillis() < deadline) {
+                // IN_FLIGHT drops when the handler returns, but the worker
+                // still has to apply the terminal plan and ack the delivery
+                // (visible as broker PEL in-flight). Closing in between can
+                // interrupt that settlement and lose the result — wait for
+                // both to drain.
+                boolean brokerIdle;
+                try {
+                    brokerIdle = engine.status().broker().inFlight() == 0;
+                } catch (RuntimeException e) {
+                    brokerIdle = false;
+                }
+                if (IN_FLIGHT.get() == 0 && brokerIdle) break;
                 try {
                     Thread.sleep(100);
                 } catch (InterruptedException e) {
