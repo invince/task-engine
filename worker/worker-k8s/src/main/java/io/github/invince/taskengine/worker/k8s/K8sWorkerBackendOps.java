@@ -77,6 +77,13 @@ public final class K8sWorkerBackendOps implements WorkerBackendOps {
         // worker program from spec.config / template defaults instead.
         String jobName = jobNameOf(spec);
         Job existing = api.getJob(jobName);
+        if (existing != null && !matchesSpec(existing, spec)) {
+            // Same idempotency key reused for a different queue/kind: the
+            // key-derived name collides with the other queue's Job. Disambiguate
+            // deterministically so both workers coexist under their own labels.
+            jobName = disambiguatedName(jobName, spec);
+            existing = api.getJob(jobName);
+        }
         if (existing != null) {
             return new WorkerHandle(jobName, spec.kind(), spec.queue());
         }
@@ -277,6 +284,19 @@ public final class K8sWorkerBackendOps implements WorkerBackendOps {
             name = name.substring(0, 54) + "-" + hash;
         }
         return name;
+    }
+
+    private static boolean matchesSpec(Job job, WorkerSpec spec) {
+        var labels = job.getMetadata() == null ? null : job.getMetadata().getLabels();
+        if (labels == null) return false;
+        return sanitizeLabelValue(spec.queue()).equals(labels.get("iw2-queue"))
+                && spec.kind().name().toLowerCase(Locale.ROOT).equals(labels.get("iw2-kind"));
+    }
+
+    private static String disambiguatedName(String base, WorkerSpec spec) {
+        String suffix = "-" + sha256Hex8(spec.queue() + "|" + spec.kind().name());
+        int keep = 63 - suffix.length();
+        return (base.length() > keep ? base.substring(0, keep) : base) + suffix;
     }
 
     private static String sanitizeLabelValue(String v) {

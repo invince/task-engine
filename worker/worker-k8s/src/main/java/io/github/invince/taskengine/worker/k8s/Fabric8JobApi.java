@@ -35,9 +35,36 @@ final class Fabric8JobApi implements JobApi {
 
     @Override
     public void deleteJob(String name, long gracePeriodSeconds) {
-        // Grace is governed by the pod spec's terminationGracePeriodSeconds (set at spawn);
-        // deleting the Job cascades SIGTERM to the pod and lets it drain within that window.
+        if (gracePeriodSeconds == 0) {
+            // ABORT: kill pods immediately (grace 0 -> SIGKILL) instead of
+            // letting them drain for the pod spec's terminationGracePeriodSeconds.
+            // fabric8's Deletable has no grace-period delete, so issue the
+            // raw DELETE with a grace-0 DeleteOptions body via the client's
+            // HTTP layer (auth interceptors apply as usual).
+            for (var pod : client.pods().inNamespace(namespace).withLabel("job-name", name).list().getItems()) {
+                deletePodGrace0(pod.getMetadata().getName());
+            }
+        }
+        // GRACEFUL (grace > 0): deleting the Job cascades SIGTERM to the pod
+        // and lets it drain within the pod spec's terminationGracePeriodSeconds.
         client.batch().v1().jobs().inNamespace(namespace).withName(name).delete();
+    }
+
+    private void deletePodGrace0(String podName) {
+        try {
+            String master = client.getConfiguration().getMasterUrl();
+            String url = master + (master.endsWith("/") ? "" : "/")
+                    + "api/v1/namespaces/" + namespace + "/pods/" + podName;
+            var request = client.getHttpClient().newHttpRequestBuilder()
+                    .url(new java.net.URL(url))
+                    .delete("application/json",
+                            "{\"kind\":\"DeleteOptions\",\"apiVersion\":\"v1\",\"gracePeriodSeconds\":0}")
+                    .header("Accept", "application/json")
+                    .build();
+            client.getHttpClient().sendAsync(request, String.class).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception ignored) {
+            // pod may already be gone; Job deletion above is the backstop
+        }
     }
 
     @Override

@@ -11,7 +11,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcont
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-总计（2026-12）：**`src/test` 下声明 276 个测试方法**，另有 **24 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
+总计（2026-12）：**`src/test` 下声明 284 个测试方法**，另有 **25 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
 ## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
@@ -74,7 +74,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | F4 | Redis 重启（AOF）：冷启动队列存活 + 在线运行中重启恢复 | 队列存活、fork 不丢；同 engine 无需重启即恢复消费延迟重试与新任务 | ✅ `RedisRestartChaosTest`（冷启动 + 在线恢复两例） |
 | F5 | Redis failover / 网络分区 / 慢客户端 | 客户端重试、at-least-once、最终 settle | 🟡 CLIENT PAUSE 模拟分区已测；真 failover/Toxiproxy 待补 |
 | F6 | 本地故障钩子 `LocalFaults.crashAfterExecute/dropNextAck/pauseRenewal/failLedgerWriteOnce` | 每钩子断言：不丢 fork、不重记账、最终 settle | ✅ 已在 `task-local` 实现（`LocalFaults`），由 `LocalFaultsTest` 覆盖（含 ledger 写失败原子重试） |
-| F7 | 时钟偏移 | 只影响 deadline 偏差，不影响顺序/恰一次 | ❌ |
+| F7 | 时钟偏移 | 只影响 deadline 偏差，不影响顺序/恰一次 | ✅ TCK `clockSkewOnlyShiftsDeadlinesNotOrderOrAccounting`（双后端：过期任务不执行、未来 deadline 正常执行、顺序与恰一次不变） |
 | F8 | 并发 submit/complete 版本冲突风暴 | 一胜一重试、无部分写入 | ✅ C15 |
 | F9 | local JVM 崩溃全丢 | 文档定位，非 bug | ✅ 已文档化（`02` §6） |
 
@@ -150,8 +150,8 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | task-local (73) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
 | task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
-| worker-k8s (13) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4（假 API 单测；真集群测试已移入 integration-tests） |
-| integration-tests (21，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 15 + `RedisK8sIntegrationTest` 5（Redis+K8s 端到端） |
+| worker-k8s (14) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4（假 API 单测；真集群测试已移入 integration-tests） |
+| integration-tests (28，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 22 + `RedisK8sIntegrationTest` 5（Redis+K8s 端到端） |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |

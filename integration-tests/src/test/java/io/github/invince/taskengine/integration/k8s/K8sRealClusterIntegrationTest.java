@@ -422,4 +422,128 @@ class K8sRealClusterIntegrationTest {
         assertTrue(info.state() == WorkerState.STARTING || info.state() == WorkerState.RUNNING,
                 "unpullable worker must stay non-terminal, was " + info.state());
     }
+
+    @Test
+    void abortKillsTermIgnoringPodImmediatelyDespiteLongGrace() throws Exception {
+        // Contrast K13 (GRACEFUL waits out grace): ABORT must SIGKILL now.
+        var o = opsWith(List.of("sh", "-c",
+                "trap '' TERM; echo ready; while :; do sleep 1; done"), 60);
+        WorkerHandle h = spawn(o, new WorkerSpec("q-abortkill", WorkerKind.PERMANENT, 1,
+                "abortkill-1", Map.of(), Map.of()));
+        awaitPodRunning(h.id());
+        long t0 = System.nanoTime();
+        o.stop(h, StopMode.ABORT);
+        awaitTrue("pod gone after ABORT", () -> podsOf(h.id()).isEmpty(), 25);
+        awaitTrue("job gone after ABORT", () -> job(h.id()) == null, 25);
+        long elapsed = Duration.ofNanos(System.nanoTime() - t0).toSeconds();
+        assertTrue(elapsed < 25, "ABORT took " + elapsed + "s despite grace=60 (must kill now)");
+    }
+
+    @Test
+    void sameIdempotencyKeyDifferentQueuesGetDistinctJobs() throws Exception {
+        var a = spawn(ops, new WorkerSpec("coll-a", WorkerKind.PERMANENT, 1, "collide-1", Map.of(), Map.of()));
+        var b = spawn(ops, new WorkerSpec("coll-b", WorkerKind.PERMANENT, 1, "collide-1", Map.of(), Map.of()));
+        assertTrue(!a.id().equals(b.id()), "cross-queue key collision must disambiguate: " + a.id() + " vs " + b.id());
+        assertEquals(1, ops.list(new WorkerQuery("coll-a", null)).size());
+        assertEquals(1, ops.list(new WorkerQuery("coll-b", null)).size());
+        ops.stop(a, StopMode.ABORT);
+        awaitTrue("queue-a job gone, queue-b untouched", () -> job(a.id()) == null && job(b.id()) != null, 30);
+    }
+
+    @Test
+    void ttlGarbageCollectsFinishedJob() throws Exception {
+        var o = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns, "busybox:latest")
+                .command(List.of("true")).jobTtlSecondsAfterFinished(1).build());
+        extraOps.add(o);
+        WorkerHandle h = spawn(o, new WorkerSpec("q-ttl", WorkerKind.ONESHOT, 1,
+                "ttl-1", Map.of(), Map.of()));
+        awaitTrue("job completed", () -> {
+            var j = job(h.id());
+            return j != null && j.getStatus() != null && j.getStatus().getSucceeded() != null
+                    && j.getStatus().getSucceeded() >= 1;
+        }, 90);
+        awaitTrue("job garbage-collected after TTL", () -> job(h.id()) == null, 120);
+    }
+
+    @Test
+    void customTemplateResourcesAndServiceAccountReachThePod() throws Exception {
+        client.serviceAccounts().inNamespace(ns).resource(
+                new io.fabric8.kubernetes.api.model.ServiceAccountBuilder()
+                        .withNewMetadata().withName("worker-sa").endMetadata().build())
+                .createOrReplace();
+        String templateYaml = """
+                apiVersion: v1
+                kind: PodTemplate
+                metadata:
+                  labels:
+                    team: payments
+                spec:
+                  serviceAccountName: worker-sa
+                  containers:
+                  - name: worker
+                    resources:
+                      requests: {cpu: "10m", memory: "16Mi"}
+                      limits: {cpu: "50m", memory: "32Mi"}
+                """;
+        var o = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns, "busybox:latest")
+                .command(List.of("sleep", "3600")).templateYaml(templateYaml).build());
+        extraOps.add(o);
+        WorkerHandle h = spawn(o, new WorkerSpec("q-tplpod", WorkerKind.PERMANENT, 1,
+                "tplpod-1", Map.of(), Map.of()));
+        awaitPodRunning(h.id());
+        var pod = podsOf(h.id()).get(0);
+        assertEquals("worker-sa", pod.getSpec().getServiceAccountName());
+        var worker = pod.getSpec().getContainers().stream()
+                .filter(c -> "worker".equals(c.getName())).findFirst().orElseThrow();
+        assertEquals("10", worker.getResources().getRequests().get("cpu").getAmount());
+        assertEquals("m", worker.getResources().getRequests().get("cpu").getFormat());
+        assertEquals("50", worker.getResources().getLimits().get("cpu").getAmount());
+        assertEquals("m", worker.getResources().getLimits().get("cpu").getFormat());
+    }
+
+    @Test
+    void stopNonexistentIsNoopAndSpawnIntoMissingNamespaceFails() {
+        var ghost = new WorkerHandle("te-never-existed", WorkerKind.PERMANENT, "q-ghost");
+        ops.stop(ghost, StopMode.ABORT); // must not throw
+        ops.stop(ghost, StopMode.GRACEFUL);
+
+        var missingOps = new K8sWorkerBackendOps(client, sleepConfig("taskengine-no-such-ns-xyz"));
+        extraOps.add(missingOps);
+        boolean threw = false;
+        try {
+            missingOps.spawn(new WorkerSpec("q-missing", WorkerKind.PERMANENT, 1,
+                    "missing-1", Map.of(), Map.of()), () -> {});
+        } catch (RuntimeException expected) {
+            threw = true;
+        }
+        assertTrue(threw, "spawn into a nonexistent namespace must fail fast with the API error");
+    }
+
+    @Test
+    void scaleSpawnManyDistinctKeysConcurrently() throws Exception {
+        int n = 30;
+        try (var pool = Executors.newFixedThreadPool(10)) {
+            List<Future<WorkerHandle>> futures = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                int idx = i;
+                futures.add(pool.submit(() -> spawn(ops, new WorkerSpec("q-scale", WorkerKind.PERMANENT, 1,
+                        "scale-" + idx, Map.of(), Map.of()))));
+            }
+            var ids = new java.util.HashSet<String>();
+            for (var f : futures) ids.add(f.get().id());
+            assertEquals(n, ids.size());
+        }
+        awaitTrue("all scale jobs listed", () -> ops.list(new WorkerQuery("q-scale", null)).size() == n, 60);
+    }
+
+    @Test
+    void permanentBackoffExhaustionMapsToLost() throws Exception {
+        var o = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns, "busybox:latest")
+                .command(List.of("false")).permanentBackoffLimit(1).build());
+        extraOps.add(o);
+        var h = spawn(o, new WorkerSpec("q-exhaust", WorkerKind.PERMANENT, 1,
+                "exhaust-1", Map.of(), Map.of()));
+        awaitTrue("exhausted worker reported LOST", () -> o.list(new WorkerQuery("q-exhaust", WorkerKind.PERMANENT))
+                .stream().anyMatch(i -> i.workerId().equals(h.id()) && i.state() == WorkerState.LOST), 240);
+    }
 }

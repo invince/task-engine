@@ -25,7 +25,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 刻意不进常规 CI（`ci.yml` 不调用），需要时手动触发或本地按上文跑。
 12-case 版本曾在 CI 实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
-## 已测 case（21）
+## 已测 case（28）
 
 `K8sRealClusterSmokeTest`（1）
 
@@ -33,7 +33,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 |---|---|---|
 | S1 | `spawnListStopAgainstRealCluster` | 基本链路：spawn → list/stats 可见 → ABORT stop → 消失（不要求 Pod 真跑） |
 
-`K8sRealClusterIntegrationTest`（15）
+`K8sRealClusterIntegrationTest`（22）
 
 | # | 方法 | 验证点 |
 |---|---|---|
@@ -52,6 +52,13 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | K13 | `gracefulStopOfTermIgnoringPodWaitsGraceThenKills` | 忽略 SIGTERM 的 Pod 活过 grace（8s）才被 SIGKILL |
 | K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure 原地重启（容器 fs 计数器跨重启保留），第 3 次尝试稳定，restartCount ≥2 |
 | K15 | `imagePullFailureKeepsWorkerStarting` | 不存在镜像 tag → Pod 进入 ImagePullBackOff/ErrImagePull；worker 保持非终态 |
+| K16 | `abortKillsTermIgnoringPodImmediatelyDespiteLongGrace` | ABORT 契约：忽略 TERM 的 Pod 在 grace=60 时仍被立即 SIGKILL（grace-0 删 Pod），Job 随之消失（对照 K13 GRACEFUL 等 grace 耗尽） |
+| K17 | `sameIdempotencyKeyDifferentQueuesGetDistinctJobs` | 同幂等键跨队列碰撞已修复：两队列各得独立 Job（确定性消歧名），停一个不影响另一个 |
+| K18 | `ttlGarbageCollectsFinishedJob` | ttl=1s：Job 成功后被 API server 的 TTL controller 真回收 |
+| K19 | `customTemplateResourcesAndServiceAccountReachThePod` | 模板 resources/serviceAccount 在真 Pod spec 上生效（不止 Job spec 层） |
+| K20 | `stopNonexistentIsNoopAndSpawnIntoMissingNamespaceFails` | stop 不存在的 Job 不抛；向不存在的 namespace spawn 快速失败（API 错误上抛） |
+| K21 | `scaleSpawnManyDistinctKeysConcurrently` | 30 个不同幂等键并发 spawn 全部落库可列 |
+| K22 | `permanentBackoffExhaustionMapsToLost` | PERMANENT + backoffLimit=1 持续失败 → WorkerInfo=LOST |
 
 `RedisK8sIntegrationTest`（5，端到端，`TASKENGINE_K8S_E2E=true` 门控）
 
@@ -79,8 +86,6 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 
 ## 未覆盖（待补）
 
-- PERMANENT 的 backoffLimit 耗尽后的状态（OnFailure + CrashLoopBackOff 退避慢，未做）
-- 自定义模板的 resources/volumes/serviceAccount 在 Pod 上的实际生效
-- Job 完成后 TTL 的实际回收
-- 删除不存在的 Job、RBAC 拒绝时的错误传播
-- 大量不同幂等键并发 spawn 的规模行为
+- 自定义模板的 volumes 在 Pod 上的实际挂载
+- RBAC 拒绝（403）时的错误传播（K20 只验了 namespace 不存在的 404）
+- Pod 侧优雅排空语义（见上文 E 系列：TERM 时 Pod 内 engine.close 中断 in-flight，属于契约待定）

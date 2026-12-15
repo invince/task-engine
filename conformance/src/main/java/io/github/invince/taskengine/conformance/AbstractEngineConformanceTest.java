@@ -229,6 +229,36 @@ public abstract class AbstractEngineConformanceTest {
         assertEquals(0, executions.get());
     }
 
+    /**
+     * F7 clock skew (docs/04 §1.2): a skewed wall clock may shift deadline
+     * evaluation, but must not affect ordering or exactly-once accounting.
+     * Simulated by deadlines far in the past/future relative to now: the
+     * overdue task never executes, the far-future and undeadlined tasks do,
+     * sequence order and failure accounting are unaffected.
+     */
+    @Test
+    void clockSkewOnlyShiftsDeadlinesNotOrderOrAccounting() {
+        java.util.Set<String> executed = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        var count = TaskType.of("tck.skew", String.class, String.class,
+                (in, ctx) -> { executed.add(in); return "ok:" + in; });
+        var engine = tracked(queue("skew"), HandlerRegistry.of(count), 2);
+        engine.start();
+        var fork = engine.fork(ForkOptions.defaults("tck-skew"));
+        fork.submit(count, "overdue",
+                TaskOptions.builder().deadline(Instant.now().minus(Duration.ofHours(1))).build());
+        fork.submit(count, "future",
+                TaskOptions.builder().deadline(Instant.now().plus(Duration.ofHours(1))).build());
+        fork.submit(count, "plain");
+        fork.seal();
+        var joined = fork.join(Duration.ofSeconds(15));
+        assertEquals(List.of("ok:future", "ok:plain"),
+                joined.results().stream().map(r -> r.value()).toList(),
+                "surviving tasks keep submit sequence order");
+        assertEquals(1, joined.failures().size(), "only the overdue task fails: " + joined);
+        assertEquals(java.util.Set.of("future", "plain"), executed,
+                "overdue handler must never execute; others exactly once");
+    }
+
     @Test
     void idempotentSubmitDedupesExecution() {
         AtomicInteger executions = new AtomicInteger();

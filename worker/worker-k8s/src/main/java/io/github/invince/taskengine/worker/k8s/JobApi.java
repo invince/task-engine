@@ -15,7 +15,12 @@ interface JobApi {
     /** Returns the job or null when absent. */
     Job getJob(String name);
 
-    /** Deletes the job (and its pod via cascade semantics of grace handling by caller config). */
+    /**
+     * Deletes the job. {@code gracePeriodSeconds == 0} means ABORT: pods are
+     * killed immediately (grace-0 pod deletion). Positive values mean
+     * GRACEFUL: the Job deletion cascades SIGTERM and the pod drains within
+     * its spec terminationGracePeriodSeconds before being killed.
+     */
     void deleteJob(String name, long gracePeriodSeconds);
 
     /** Lists jobs matching all given labels. */

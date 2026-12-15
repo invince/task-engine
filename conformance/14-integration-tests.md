@@ -80,7 +80,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | F4 | Redis restart (AOF) | queued work survives, fork not lost | ✅ `RedisRestartChaosTest`, `queuedWorkSurvivesRedisRestart` |
 | F5 | Redis failover / network partition / slow client | client retry, at-least-once, eventual settle | 🟡 partition simulated via CLIENT PAUSE (`redisPausePartitionEventuallyCompletes`, idempotent submit retry dedupes); true failover/Toxiproxy open |
 | F6 | Local fault hooks `LocalFaults.crashAfterExecute / dropNextAck / pauseRenewal / failLedgerWriteOnce` | per-hook assertions: no lost fork, no double accounting, eventual settle | ✅ implemented in `task-local` (`LocalFaults`), covered by `LocalFaultsTest` (incl. atomic ledger-write failure retry) |
-| F7 | Clock skew | affects deadlines only, not ordering/exactly-once | ❌ |
+| F7 | Clock skew | affects deadlines only, not ordering/exactly-once | ✅ TCK `clockSkewOnlyShiftsDeadlinesNotOrderOrAccounting` (both backends) |
 | F8 | Concurrent submit/complete version-conflict storm | one apply wins, other re-reads and retries, no partial writes | ✅ C15 |
 | F9 | Local JVM crash loses everything | documented positioning, not a bug | ✅ documented (`02` §6) |
 
@@ -156,8 +156,8 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | task-local (73) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
 | task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
-| worker-k8s (13) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4 (fake-API unit tests; real-cluster tests moved to integration-tests) |
-| integration-tests (21, env-gated) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 15 + `RedisK8sIntegrationTest` 5 (Redis+K8s end-to-end) |
+| worker-k8s (14) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4 (fake-API unit tests; real-cluster tests moved to integration-tests) |
+| integration-tests (28, env-gated) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 22 + `RedisK8sIntegrationTest` 5 (Redis+K8s end-to-end) |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |

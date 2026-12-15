@@ -69,6 +69,24 @@ class K8sWorkerBackendOpsTest {
     }
 
     @Test
+    void sameIdempotencyKeyDifferentQueueGetsDisambiguatedJob() {
+        FakeJobApi api = new FakeJobApi();
+        var ops = backend(api);
+        var a = ops.spawn(new WorkerSpec("queue-a", WorkerKind.PERMANENT, 1, "shared-key", Map.of(), Map.of()), () -> {});
+        var b = ops.spawn(new WorkerSpec("queue-b", WorkerKind.PERMANENT, 1, "shared-key", Map.of(), Map.of()), () -> {});
+        assertNotNull(a);
+        org.junit.jupiter.api.Assertions.assertNotEquals(a.id(), b.id());
+        assertEquals(2, api.jobs.size());
+        assertEquals(1, ops.list(new WorkerQuery("queue-a", null)).size());
+        assertEquals(1, ops.list(new WorkerQuery("queue-b", null)).size());
+        assertEquals("queue-b", ops.list(new WorkerQuery("queue-b", null)).get(0).queue());
+        // Re-spawn of the second queue remains idempotent on the disambiguated name.
+        var b2 = ops.spawn(new WorkerSpec("queue-b", WorkerKind.PERMANENT, 1, "shared-key", Map.of(), Map.of()), () -> {});
+        assertEquals(b, b2);
+        assertEquals(2, api.jobs.size());
+    }
+
+    @Test
     void stopDeletesExactJobOnly() {
         FakeJobApi api = new FakeJobApi();
         var ops = backend(api);

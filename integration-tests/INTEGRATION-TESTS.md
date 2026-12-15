@@ -27,7 +27,7 @@ Intentionally not part of regular CI (`ci.yml` does not call it); trigger
 manually or run locally as above. The 12-case version measured ~65s in CI
 (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
-## Tested cases (21)
+## Tested cases (28)
 
 `K8sRealClusterSmokeTest` (1)
 
@@ -35,7 +35,7 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 |---|---|---|
 | S1 | `spawnListStopAgainstRealCluster` | Baseline: spawn → visible in list/stats → ABORT stop → gone (pod execution not required) |
 
-`K8sRealClusterIntegrationTest` (15)
+`K8sRealClusterIntegrationTest` (22)
 
 | # | Method | Verifies |
 |---|---|---|
@@ -54,6 +54,13 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | K13 | `gracefulStopOfTermIgnoringPodWaitsGraceThenKills` | A pod ignoring SIGTERM survives until the 8s grace expires, then is SIGKILLed |
 | K14 | `permanentPodRestartsOnFailureUntilStableAttempt` | OnFailure in-place restart (container fs survives restarts), third attempt stabilizes, restartCount ≥2 |
 | K15 | `imagePullFailureKeepsWorkerStarting` | Nonexistent image tag → pod in ImagePullBackOff/ErrImagePull; worker stays non-terminal |
+| K16 | `abortKillsTermIgnoringPodImmediatelyDespiteLongGrace` | ABORT contract: a TERM-ignoring pod with grace=60 is SIGKILLed immediately (grace-0 pod deletion) and its Job disappears (contrast K13 GRACEFUL waiting out grace) |
+| K17 | `sameIdempotencyKeyDifferentQueuesGetDistinctJobs` | Cross-queue idempotency-key collision fixed: distinct Jobs per queue (deterministic disambiguated name); stopping one leaves the other |
+| K18 | `ttlGarbageCollectsFinishedJob` | ttl=1s: the API server's TTL controller really garbage-collects the finished Job |
+| K19 | `customTemplateResourcesAndServiceAccountReachThePod` | Template resources/serviceAccount take effect on the real Pod spec (not just Job spec level) |
+| K20 | `stopNonexistentIsNoopAndSpawnIntoMissingNamespaceFails` | Stopping a nonexistent Job does not throw; spawning into a missing namespace fails fast with the API error |
+| K21 | `scaleSpawnManyDistinctKeysConcurrently` | 30 distinct idempotency keys spawned concurrently all land and list |
+| K22 | `permanentBackoffExhaustionMapsToLost` | PERMANENT with backoffLimit=1 repeatedly failing → WorkerInfo=LOST |
 
 `RedisK8sIntegrationTest` (5, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
 
@@ -84,9 +91,9 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 
 ## Not yet covered
 
-- State after PERMANENT backoffLimit exhaustion (OnFailure + CrashLoopBackOff
-  backoff is too slow to test routinely)
-- Custom-template resources/volumes/serviceAccount taking effect on the pod
-- TTL-based garbage collection after Job completion
+- Custom-template volumes actually mounting in the pod
+- Error propagation on RBAC denial (403) (K20 covers only the 404 namespace case)
+- In-pod graceful-drain semantics on SIGTERM (see E-series note: the pod's
+  shutdown hook closes its engine and interrupts in-flight work)
 - Deleting a nonexistent Job, error propagation under RBAC denial
 - Scale behavior under many distinct idempotency keys spawned concurrently
