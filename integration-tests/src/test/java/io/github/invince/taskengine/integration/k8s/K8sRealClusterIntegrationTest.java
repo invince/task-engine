@@ -466,10 +466,13 @@ class K8sRealClusterIntegrationTest {
         extraOps.add(o);
         WorkerHandle h = spawn(o, new WorkerSpec("q-ttl", WorkerKind.ONESHOT, 1,
                 "ttl-1", Map.of(), Map.of()));
-        awaitTrue("job completed", () -> {
+        // The 1s TTL may already have collected the Job by the time a poll
+        // observes succeeded>=1 (observed on CI): gone also proves completion,
+        // because TTL only starts counting after the Job finishes.
+        awaitTrue("job completed (or already collected)", () -> {
             var j = job(h.id());
-            return j != null && j.getStatus() != null && j.getStatus().getSucceeded() != null
-                    && j.getStatus().getSucceeded() >= 1;
+            return j == null || (j.getStatus() != null && j.getStatus().getSucceeded() != null
+                    && j.getStatus().getSucceeded() >= 1);
         }, 90);
         awaitTrue("job garbage-collected after TTL", () -> job(h.id()) == null, 120);
     }
