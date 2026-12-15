@@ -27,7 +27,7 @@ Intentionally not part of regular CI (`ci.yml` does not call it); trigger
 manually or run locally as above. The 12-case version measured ~65s in CI
 (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
-## Tested cases (30)
+## Tested cases (31)
 
 `K8sRealClusterSmokeTest` (1)
 
@@ -64,7 +64,7 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | K23 | `customTemplateVolumesMountAndShareBetweenInitAndWorker` | Template emptyDir really mounts: init container writes a marker, worker reads it at the same mount path (log evidence); volumes/initContainers present in the Pod spec |
 | K24 | `rbacDeniedSpawnPropagates403` | Empty-Role ServiceAccount token: Job list and spawn both propagate as 403 KubernetesClientException (list first proves the credential really is restricted) |
 
-`RedisK8sIntegrationTest` (5, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
+`RedisK8sIntegrationTest` (6, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
 
 | # | Method | Verifies |
 |---|---|---|
@@ -73,6 +73,7 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | E3 | `slowTasksCompleteAcrossMultiplePods` | Scale/spread: 12 slow (3s) tasks all complete with the correct result set, and pod logs prove ≥2 distinct pods executed work |
 | E4 | `oneshotWorkersExecuteTasks` | ONESHOT shape (LAZY + `requestWorker(ONESHOT)`): tasks execute in pods; the pod program reads `TASKENGINE_KIND=ONESHOT` and exits naturally when idle so the Job reaches succeeded≥1 (asserted before submit-side close) |
 | E5 | `unpullableWorkerImageLeavesJoinIncomplete` | Worker image does not exist → assert a pod really reaches ImagePullBackOff/ErrImagePull, then join is TIMED_OUT with no results |
+| E6 | `gracefulStopDrainsInFlightTaskInPod` | Graceful-drain contract: on GRACEFUL stop the pod pauses claiming, waits for the in-flight handler (6s) to finish and settle within grace, then exits (drain wait runs in the shutdown-hook thread; returning from the hook would halt the JVM first). ABORT/SIGKILL skip this path |
 
 ## Bug found by these tests
 
@@ -93,7 +94,5 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 
 ## Not yet covered
 
-- In-pod graceful-drain semantics on SIGTERM (see E-series note: the pod's
-  shutdown hook closes its engine and interrupts in-flight work)
 - Deleting a nonexistent Job, error propagation under RBAC denial
 - Scale behavior under many distinct idempotency keys spawned concurrently

@@ -325,6 +325,36 @@ class RedisK8sIntegrationTest {
     }
 
     @Test
+    void gracefulStopDrainsInFlightTaskInPod() throws Exception {
+        String queue = newQueue();
+        // Pod spec termination grace is 10s (newEngine); handler sleeps 6s
+        // and the pod-side drain budget is 8s so it fits with margin.
+        TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
+                env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"),
+                Map.of("TASKENGINE_GRACE_SECONDS", "8"));
+        try {
+            engine.start();
+            var fork = engine.fork(ForkOptions.defaults("e2e-drain-fork"));
+            fork.submit(upper(), "slow:6000:drain-me");
+            fork.seal();
+            awaitTrue("pod executing slow task", () -> workerPods(queue).stream()
+                    .anyMatch(p -> podLog(p).contains("executing:slow:6000:drain-me")), 120);
+            // GRACEFUL stop (abortOnClose=false): K8s deletes the Job, kubelet
+            // SIGTERMs the pod; the pod must finish the in-flight handler
+            // within grace instead of interrupting it.
+            engine.stop();
+            var joined = fork.join(Duration.ofSeconds(60)).requireAllSucceeded();
+            assertEquals(List.of("DRAIN-ME"),
+                    joined.results().stream().map(r -> r.value()).toList(),
+                    "in-flight task must complete during graceful drain: " + joined);
+            awaitTrue("pod exited after drain", () -> workerPods(queue).isEmpty(), 60);
+        } finally {
+            engine.close();
+        }
+        awaitJobsGone(queue);
+    }
+
+    @Test
     void unpullableWorkerImageLeavesJoinIncomplete() throws Exception {
         String queue = newQueue();
         TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,

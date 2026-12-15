@@ -35,9 +35,21 @@ public final class PodWorkerMain {
     private PodWorkerMain() {}
 
     private static final java.util.concurrent.atomic.AtomicInteger EXECUTIONS = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger IN_FLIGHT = new java.util.concurrent.atomic.AtomicInteger();
 
     public static HandlerRegistry registry() {
         var upper = TaskType.of(UPPER, String.class, String.class, (in, ctx) -> {
+            IN_FLIGHT.incrementAndGet();
+            try {
+                return handleUpper(in);
+            } finally {
+                IN_FLIGHT.decrementAndGet();
+            }
+        });
+        return HandlerRegistry.of(upper);
+    }
+
+    private static String handleUpper(String in) throws Exception {
             EXECUTIONS.incrementAndGet();
             // Test hook: "slow:<millis>:<text>" sleeps first (kill/reclaim tests),
             // logging execution start so tests can synchronize on pod logs.
@@ -50,8 +62,6 @@ public final class PodWorkerMain {
                 return parts[2].toUpperCase(java.util.Locale.ROOT);
             }
             return in.toUpperCase(java.util.Locale.ROOT);
-        });
-        return HandlerRegistry.of(upper);
     }
 
     public static void main(String[] args) throws Exception {
@@ -89,7 +99,24 @@ public final class PodWorkerMain {
         engine.start();
         System.out.println("pod-worker ready queue=" + queue + " redis=" + redisHost + ":" + redisPort);
         System.out.flush();
-        Runtime.getRuntime().addShutdownHook(new Thread(engine::close));
+        // Graceful drain on SIGTERM (GRACEFUL stop): pause claiming, wait
+        // for in-flight handlers to finish within the grace budget, then
+        // close. The wait MUST happen in the hook thread: returning from
+        // the hook lets the JVM halt immediately, before main can drain.
+        // (SIGKILL via ABORT/grace-0 skips hooks entirely — by design.)
+        long graceSeconds = Long.parseLong(env("TASKENGINE_GRACE_SECONDS", "25"));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            engine.pause();
+            long deadline = System.currentTimeMillis() + graceSeconds * 1000;
+            while (IN_FLIGHT.get() > 0 && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            engine.close();
+        }));
         if ("ONESHOT".equals(env("TASKENGINE_KIND", "PERMANENT"))) {
             // One-shot pod: exit (Job succeeds) once work has been executed
             // and the broker is idle (nothing ready or in-flight) briefly.

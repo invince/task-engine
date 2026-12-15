@@ -25,7 +25,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 刻意不进常规 CI（`ci.yml` 不调用），需要时手动触发或本地按上文跑。
 12-case 版本曾在 CI 实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
-## 已测 case（30）
+## 已测 case（31）
 
 `K8sRealClusterSmokeTest`（1）
 
@@ -62,7 +62,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | K23 | `customTemplateVolumesMountAndShareBetweenInitAndWorker` | 模板 emptyDir 真挂载：initContainer 写入 marker、worker 在同一挂载点读到（日志证据），Pod spec 中 volumes/initContainers 齐备 |
 | K24 | `rbacDeniedSpawnPropagates403` | 空 Role 的 ServiceAccount token：list Jobs 与 spawn 均以 403 KubernetesClientException 上抛（先用 list 证明凭据确实受限） |
 
-`RedisK8sIntegrationTest`（5，端到端，`TASKENGINE_K8S_E2E=true` 门控）
+`RedisK8sIntegrationTest`（6，端到端，`TASKENGINE_K8S_E2E=true` 门控）
 
 | # | 方法 | 验证点 |
 |---|---|---|
@@ -71,6 +71,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | E3 | `fiftyTasksCompleteAcrossPods` | 规模：50 任务全部完成、结果集合正确 |
 | E4 | `oneshotWorkersExecuteTasks` | ONESHOT 形态（LAZY + `requestWorker(ONESHOT)`）：任务在 Pod 内执行完成；Pod 程序读 `TASKENGINE_KIND=ONESHOT`，空闲后自然退出使 Job succeeded≥1（在提交端 close 前断言） |
 | E5 | `unpullableWorkerImageLeavesJoinIncomplete` | worker 镜像不存在 → 先断言 Pod 真进入 ImagePullBackOff/ErrImagePull，再断言 join 为 TIMED_OUT 且无结果 |
+| E6 | `gracefulStopDrainsInFlightTaskInPod` | 优雅排空契约：GRACEFUL stop 时 Pod 先暂停认领、等在途 handler（6s）在 grace 内完成并结算、再退出（排空在 shutdown hook 线程中等待，return 即退出不排空）。ABORT/SIGKILL 不走此路径 |
 
 ## 测试中发现并修复的 bug
 
@@ -88,4 +89,3 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 
 ## 未覆盖（待补）
 
-- Pod 侧优雅排空语义（见上文 E 系列：TERM 时 Pod 内 engine.close 中断 in-flight，属于契约待定）
