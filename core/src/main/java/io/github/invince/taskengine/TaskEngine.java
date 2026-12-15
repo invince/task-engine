@@ -107,8 +107,29 @@ public interface TaskEngine extends TaskDispatcher, AutoCloseable {
 
     EngineStatus status();
 
-    /** Oldest dead letters first, up to {@code limit} (read-only; consumers/replay are a later version). */
+    /** Oldest dead letters first, up to {@code limit} (read-only peek). */
     default List<DeadLetterEntry> listDeadLetters(int limit) {
+        return List.of();
+    }
+
+    /**
+     * Replays a dead letter as a fresh task in a new fork (docs/04 §3.4):
+     * attempt cleared, deadline recomputed from the original window,
+     * idempotency key derived from the original task id
+     * ({@code dlq-replay:<taskId>}). The dead letter is removed once the
+     * replay is submitted. Returns the new fork (already sealed).
+     */
+    default Fork<?> replayDeadLetter(io.github.invince.taskengine.model.TaskId taskId) {
+        throw new UnsupportedOperationException("replayDeadLetter is not supported by this TaskEngine implementation");
+    }
+
+    /** Drops a dead letter, keeping the reason for audit ({@link #listDiscardedDeadLetters}). */
+    default void discardDeadLetter(io.github.invince.taskengine.model.TaskId taskId, String reason) {
+        throw new UnsupportedOperationException("discardDeadLetter is not supported by this TaskEngine implementation");
+    }
+
+    /** Dead letters dropped via {@link #discardDeadLetter} (with reasons), oldest first. */
+    default List<io.github.invince.taskengine.model.DiscardedDeadLetter> listDiscardedDeadLetters(int limit) {
         return List.of();
     }
 

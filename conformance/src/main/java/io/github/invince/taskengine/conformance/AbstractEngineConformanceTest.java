@@ -144,6 +144,53 @@ public abstract class AbstractEngineConformanceTest {
         assertNotNull(letters.get(0).deadAt());
     }
 
+    /**
+     * DLQ replay/discard (docs/04 §3.4): replay lands as a fresh task in a
+     * new fork (attempt cleared, executes again, succeeds when the handler
+     * is fixed), the original letter is removed; discard drops the letter
+     * and keeps the reason auditable.
+     */
+    @Test
+    void deadLetterReplayAndDiscard() {
+        AtomicInteger badAttempts = new AtomicInteger();
+        java.util.List<Integer> seenAttempts = new CopyOnWriteArrayList<>();
+        var flakyBad = TaskType.of("tck.replaybad", String.class, String.class, (in, ctx) -> {
+            seenAttempts.add(ctx.attempt());
+            if (in.equals("always")) throw new FatalTaskException("always boom");
+            if (badAttempts.incrementAndGet() == 1) throw new FatalTaskException("first boom");
+            return "recovered:" + in;
+        });
+        var engine = tracked(queue("dlqreplay"), HandlerRegistry.of(flakyBad), 2);
+        engine.start();
+
+        var fork = engine.fork(ForkOptions.defaults("tck-dlq-replay"));
+        var ref = fork.submit(flakyBad, "p1");
+        fork.seal();
+        assertEquals(1, fork.join(Duration.ofSeconds(15)).failures().size());
+        assertEquals(1, engine.listDeadLetters(10).size());
+
+        var replayFork = engine.replayDeadLetter(ref.taskId());
+        var replayed = replayFork.join(Duration.ofSeconds(15)).requireAllSucceeded();
+        assertEquals(List.of("recovered:p1"), replayed.results().stream().map(r -> r.value()).toList());
+        assertEquals(List.of(1, 1), List.copyOf(seenAttempts),
+                "replayed task starts at attempt 1 again (attempt cleared), not a continuation");
+        assertEquals(2, badAttempts.get(), "handler executes once originally and once on replay");
+        assertEquals(0, engine.listDeadLetters(10).size(), "replayed letter is removed from DLQ");
+
+        var fork2 = engine.fork(ForkOptions.defaults("tck-dlq-discard"));
+        var ref2 = fork2.submit(flakyBad, "always");
+        fork2.seal();
+        assertEquals(1, fork2.join(Duration.ofSeconds(15)).failures().size());
+
+        engine.discardDeadLetter(ref2.taskId(), "test-discard");
+        assertEquals(0, engine.listDeadLetters(10).size());
+        var discarded = engine.listDiscardedDeadLetters(10);
+        assertEquals(1, discarded.size());
+        assertEquals(ref2.taskId(), discarded.get(0).entry().envelope().taskId());
+        assertEquals("test-discard", discarded.get(0).reason());
+        assertNotNull(discarded.get(0).discardedAt());
+    }
+
     @Test
     void cancelBeforeStartNeverExecutes() throws Exception {
         AtomicInteger executions = new AtomicInteger();

@@ -144,7 +144,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | `pipeline` module behaviors beyond core chain | skeleton package only |
 | Structured child-fork `link` (C16) | extension deferred (`01` §3.6) |
 | PER_TASK subscribe side (`submitTracked`) | deferred (`UnsupportedOperationException`) |
-| DLQ replay/discard operations | next version (`04` §3.4) |
+| DLQ replay/discard operations | ✅ implemented (`04` §3.4 semantics: fresh fork/task, attempt cleared, deadline recomputed over the original window, idempotency key `dlq-replay:<taskId>`; discards kept for audit) |
 | `withCompensation` atomic API (L9) | pending decision (`09` §5.2/§10) |
 | Cross-service pipeline mode (P9) | phase two (`12` §10) |
 

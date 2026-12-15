@@ -99,6 +99,7 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
     private final DelayQueue<DelayedItem> delayed = new DelayQueue<>();
     private final Map<ForkId, ForkRecord> forks = new ConcurrentHashMap<>();
     private final List<DeadEntry> deadLetters = new CopyOnWriteArrayList<>();
+    private final List<io.github.invince.taskengine.model.DiscardedDeadLetter> discardedDeadLetters = new CopyOnWriteArrayList<>();
     private final List<OutboxEntry> outbox = new CopyOnWriteArrayList<>();
     private final Map<String, List<Consumer<String>>> watchers = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -486,6 +487,27 @@ public final class LocalTaskBackendOps implements TaskBackendOps {
         return deadLetters.stream().limit(limit)
                 .map(d -> new DeadLetterEntry(d.envelope(), d.error(), d.at()))
                 .toList();
+    }
+
+    @Override
+    public boolean removeDeadLetter(io.github.invince.taskengine.model.TaskId taskId) {
+        return deadLetters.removeIf(d -> d.envelope().taskId().equals(taskId));
+    }
+
+    @Override
+    public boolean discardDeadLetter(DeadLetterEntry entry, String reason) {
+        boolean removed = deadLetters.removeIf(d -> d.envelope().taskId().equals(entry.envelope().taskId()));
+        if (removed) {
+            discardedDeadLetters.add(new io.github.invince.taskengine.model.DiscardedDeadLetter(
+                    entry, reason, Instant.now()));
+        }
+        return removed;
+    }
+
+    @Override
+    public List<io.github.invince.taskengine.model.DiscardedDeadLetter> listDiscardedDeadLetters(int limit) {
+        if (limit <= 0) return List.of();
+        return discardedDeadLetters.stream().limit(limit).toList();
     }
 
     @Override

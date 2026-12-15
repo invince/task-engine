@@ -77,10 +77,28 @@ public interface TaskBackendOps extends AutoCloseable {
     BrokerStatus status();
 
     /**
-     * Oldest dead letters first, up to {@code limit}; read-only peek (no
-     * consume/replay in this release). Default: no dead letters visible.
+     * Oldest dead letters first, up to {@code limit}; read-only peek.
+     * Default: no dead letters visible.
      */
     default List<DeadLetterEntry> listDeadLetters(int limit) {
+        return List.of();
+    }
+
+    /** Removes the dead letter for {@code taskId}; true when one was present. Default: unsupported. */
+    default boolean removeDeadLetter(io.github.invince.taskengine.model.TaskId taskId) {
+        return false;
+    }
+
+    /**
+     * Removes the dead letter and records the discard (with reason) for
+     * audit; true when a letter was removed. Default: remove without record.
+     */
+    default boolean discardDeadLetter(DeadLetterEntry entry, String reason) {
+        return removeDeadLetter(entry.envelope().taskId());
+    }
+
+    /** Discarded dead letters (with reasons), oldest first, up to {@code limit}. Default: none. */
+    default List<io.github.invince.taskengine.model.DiscardedDeadLetter> listDiscardedDeadLetters(int limit) {
         return List.of();
     }
 

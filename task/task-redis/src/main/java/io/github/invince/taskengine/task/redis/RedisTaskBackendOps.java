@@ -138,6 +138,7 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
     private String delayedKey() { return base() + ":delayed"; }
     private String delayedDataKey() { return base() + ":delayed:data"; }
     private String dlqKey() { return base() + ":dlq"; }
+    private String discardedDlqKey() { return base() + ":dlq:discarded"; }
     private String outboxKey() { return base() + ":outbox"; }
     private String metaKey() { return base() + ":meta"; }
     private String forkHash(ForkId fork) { return base() + ":fork:" + fork.value(); }
@@ -932,6 +933,74 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
                     }
                     return new DeadLetterEntry(
                             env, error, Instant.ofEpochMilli(deadMs));
+                })
+                .toList());
+    }
+
+    /** Finds the DLQ stream entry carrying {@code taskId} (scans in batches), or null. */
+    private StreamEntry findDlqEntry(Jedis jedis, String taskId) {
+        String lastId = "0";
+        while (true) {
+            var batch = jedis.xrange(dlqKey(), lastId, "+", 200);
+            if (batch == null || batch.isEmpty()) return null;
+            for (var entry : batch) {
+                if (taskId.equals(entry.getFields().get("taskId"))) return entry;
+            }
+            if (batch.size() < 200) return null;
+            lastId = "(" + batch.get(batch.size() - 1).getID().toString();
+        }
+    }
+
+    @Override
+    public boolean removeDeadLetter(io.github.invince.taskengine.model.TaskId taskId) {
+        return withJedis(jedis -> {
+            var found = findDlqEntry(jedis, taskId.value());
+            if (found == null) return false;
+            jedis.xdel(dlqKey(), found.getID());
+            return true;
+        });
+    }
+
+    @Override
+    public boolean discardDeadLetter(DeadLetterEntry entry, String reason) {
+        return withJedis(jedis -> {
+            var found = findDlqEntry(jedis, entry.envelope().taskId().value());
+            if (found == null) return false;
+            var fields = new LinkedHashMap<>(found.getFields());
+            fields.put("discardReason", reason == null ? "" : reason);
+            fields.put("discardedAtMs", Long.toString(System.currentTimeMillis()));
+            jedis.xadd(discardedDlqKey(), StreamEntryID.NEW_ENTRY, fields);
+            jedis.xdel(dlqKey(), found.getID());
+            return true;
+        });
+    }
+
+    @Override
+    public List<io.github.invince.taskengine.model.DiscardedDeadLetter> listDiscardedDeadLetters(int limit) {
+        if (limit <= 0) return List.of();
+        return withJedis(jedis -> jedis.xrange(discardedDlqKey(), StreamEntryID.MINIMUM_ID, StreamEntryID.MAXIMUM_ID, limit)
+                .stream()
+                .map(entry -> {
+                    var f = entry.getFields();
+                    var error = new TaskError(
+                            emptyToNull(f.getOrDefault("errorCode", "")),
+                            emptyToNull(f.getOrDefault("errorType", "")),
+                            emptyToNull(f.getOrDefault("errorMessage", "")),
+                            false, null);
+                    long deadMs = f.containsKey("deadAtMs") ? Long.parseLong(f.get("deadAtMs")) : System.currentTimeMillis();
+                    long discardedMs = f.containsKey("discardedAtMs") ? Long.parseLong(f.get("discardedAtMs")) : deadMs;
+                    Envelope env;
+                    try {
+                        env = fromFields(f);
+                    } catch (RuntimeException undecodable) {
+                        var copy = new LinkedHashMap<>(f);
+                        copy.put("payloadB64", "");
+                        env = fromFields(copy);
+                    }
+                    return new io.github.invince.taskengine.model.DiscardedDeadLetter(
+                            new DeadLetterEntry(env, error, Instant.ofEpochMilli(deadMs)),
+                            f.getOrDefault("discardReason", ""),
+                            Instant.ofEpochMilli(discardedMs));
                 })
                 .toList());
     }

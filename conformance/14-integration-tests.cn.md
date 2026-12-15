@@ -11,7 +11,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcont
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-总计（2026-12）：**`src/test` 下声明 287 个测试方法**，另有 **25 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
+总计（2026-12）：**`src/test` 下声明 287 个测试方法**，另有 **26 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
 ## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
@@ -138,7 +138,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | `pipeline` 模块本身行为（core chain 之外） | 仅骨架包 |
 | 结构化子 fork `link`（C16） | 扩展延后（`01` §3.6） |
 | PER_TASK 订阅侧（`submitTracked`） | 延后（抛 `UnsupportedOperationException`） |
-| DLQ replay/discard 操作 | 下一版（`04` §3.4） |
+| DLQ replay/discard 操作 | ✅ 已实现（`04` §3.4 语义：新 fork 新任务、attempt 清零、deadline 按原窗口重算、幂等键 `dlq-replay:<taskId>`；丢弃留痕可查） |
 | `withCompensation` 原子 API（L9） | 待定决策（`09` §5.2/§10） |
 | 跨服务流水线模式（P9） | 二期（`12` §10） |
 

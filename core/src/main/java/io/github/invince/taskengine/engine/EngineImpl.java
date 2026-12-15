@@ -486,6 +486,45 @@ public final class EngineImpl implements TaskEngine {
     }
 
     @Override
+    public Fork<?> replayDeadLetter(io.github.invince.taskengine.model.TaskId taskId) {
+        var entry = findDeadLetter(taskId);
+        var type = registry.get(entry.envelope().typeId());
+        var builder = io.github.invince.taskengine.api.TaskOptions.builder()
+                .idempotencyKey("dlq-replay:" + taskId.value());
+        var env = entry.envelope();
+        if (env.deadline() != null && env.submittedAt() != null) {
+            var window = java.time.Duration.between(env.submittedAt(), env.deadline());
+            if (!window.isNegative()) {
+                builder.deadline(java.time.Instant.now().plus(window));
+            }
+        }
+        @SuppressWarnings("unchecked")
+        var fork = (Fork<Object>) fork(ForkOptions.defaults("dlq-replay"));
+        fork.submit((io.github.invince.taskengine.api.TaskType<Object, Object>) type, env.payload(), builder.build());
+        fork.seal();
+        backend.taskOps().removeDeadLetter(taskId);
+        return fork;
+    }
+
+    @Override
+    public void discardDeadLetter(io.github.invince.taskengine.model.TaskId taskId, String reason) {
+        var entry = findDeadLetter(taskId);
+        backend.taskOps().discardDeadLetter(entry, reason);
+    }
+
+    @Override
+    public List<io.github.invince.taskengine.model.DiscardedDeadLetter> listDiscardedDeadLetters(int limit) {
+        return backend.taskOps().listDiscardedDeadLetters(limit);
+    }
+
+    private DeadLetterEntry findDeadLetter(io.github.invince.taskengine.model.TaskId taskId) {
+        return backend.taskOps().listDeadLetters(1000).stream()
+                .filter(d -> d.envelope().taskId().equals(taskId))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("no dead letter for task " + taskId));
+    }
+
+    @Override
     public EngineStatus status() {
         return new EngineStatus(config.queue(), config.queue(), backend.broker().status(),
                 supervisor.activeCount(), paused.get(), supervisor.isRetiring());
