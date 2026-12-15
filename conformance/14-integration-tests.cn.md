@@ -11,7 +11,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcont
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-总计（2026-12）：**`src/test` 下声明 285 个测试方法**，另有 **25 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
+总计（2026-12）：**`src/test` 下声明 286 个测试方法**，另有 **25 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
 ## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
@@ -151,7 +151,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
 | worker-k8s (14) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4（假 API 单测；真集群测试已移入 integration-tests） |
-| integration-tests (29，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 23 + `RedisK8sIntegrationTest` 5（Redis+K8s 端到端） |
+| integration-tests (30，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 24 + `RedisK8sIntegrationTest` 5（Redis+K8s 端到端） |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |

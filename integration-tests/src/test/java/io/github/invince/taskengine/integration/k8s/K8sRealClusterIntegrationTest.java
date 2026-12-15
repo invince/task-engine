@@ -589,6 +589,90 @@ class K8sRealClusterIntegrationTest {
     }
 
     @Test
+    void rbacDeniedSpawnPropagates403() throws Exception {
+        // A service account bound to an empty Role (no permissions): every
+        // Job API call must surface as a 403 KubernetesClientException,
+        // never as a silently swallowed success.
+        client.serviceAccounts().inNamespace(ns).resource(
+                new io.fabric8.kubernetes.api.model.ServiceAccountBuilder()
+                        .withNewMetadata().withName("rbac-restricted").endMetadata().build())
+                .createOrReplace();
+        client.rbac().roles().inNamespace(ns).resource(
+                new io.fabric8.kubernetes.api.model.rbac.RoleBuilder()
+                        .withNewMetadata().withName("rbac-empty").endMetadata()
+                        .build())
+                .createOrReplace();
+        client.rbac().roleBindings().inNamespace(ns).resource(
+                new io.fabric8.kubernetes.api.model.rbac.RoleBindingBuilder()
+                        .withNewMetadata().withName("rbac-restricted-binding").endMetadata()
+                        .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("Role")
+                        .withName("rbac-empty").endRoleRef()
+                        .addNewSubject().withKind("ServiceAccount").withName("rbac-restricted")
+                        .withNamespace(ns).endSubject()
+                        .build())
+                .createOrReplace();
+        var tokenRequest = new io.fabric8.kubernetes.api.model.authentication.TokenRequest();
+        var tokenSpec = new io.fabric8.kubernetes.api.model.authentication.TokenRequestSpec();
+        tokenSpec.setExpirationSeconds(600L);
+        tokenRequest.setSpec(tokenSpec);
+        var issued = client.serviceAccounts().inNamespace(ns).withName("rbac-restricted")
+                .tokenRequest(tokenRequest);
+        String token = issued.getStatus().getToken();
+
+        // Fresh config with ONLY the CA + SA token: copying the ambient
+        // config would keep its client-cert auth and ignore the token.
+        var orig = client.getConfiguration();
+        String caData = orig.getCaCertData();
+        if (caData == null && orig.getCaCertFile() != null) {
+            caData = java.util.Base64.getEncoder().encodeToString(
+                    java.nio.file.Files.readAllBytes(java.nio.file.Path.of(orig.getCaCertFile())));
+        }
+        var restrictedConfig = new io.fabric8.kubernetes.client.ConfigBuilder()
+                .withMasterUrl(orig.getMasterUrl())
+                .withNamespace(ns)
+                .withCaCertData(caData)
+                .withOauthToken(token)
+                .withClientCertData(null).withClientCertFile(null)
+                .withClientKeyData(null).withClientKeyFile(null)
+                .withUsername(null).withPassword(null)
+                .withTrustCerts(false)
+                .build();
+        // ConfigBuilder.build() auto-fills missing auth fields from the
+        // ambient kubeconfig (client certs) — clear them post-build so the
+        // SA token is the ONLY credential.
+        restrictedConfig.setClientCertData(null);
+        restrictedConfig.setClientCertFile(null);
+        restrictedConfig.setClientKeyData(null);
+        restrictedConfig.setClientKeyFile(null);
+        restrictedConfig.setUsername(null);
+        restrictedConfig.setPassword(null);
+        try (var restricted = new KubernetesClientBuilder().withConfig(restrictedConfig).build()) {
+            // Guard: the restricted credential really is restricted.
+            int listCode = -1;
+            try {
+                restricted.batch().v1().jobs().inNamespace(ns).list();
+            } catch (io.fabric8.kubernetes.client.KubernetesClientException e) {
+                listCode = e.getStatus() != null ? e.getStatus().getCode() : -1;
+            }
+            assertEquals(403, listCode, "empty Role must deny Job list with 403");
+
+            var deniedOps = new K8sWorkerBackendOps(restricted, sleepConfig(ns));
+            int spawnCode = -1;
+            try {
+                deniedOps.spawn(new WorkerSpec("q-rbac", WorkerKind.PERMANENT, 1,
+                        "rbac-1", Map.of(), Map.of()), () -> {});
+            } catch (io.fabric8.kubernetes.client.KubernetesClientException e) {
+                spawnCode = e.getStatus() != null ? e.getStatus().getCode() : -1;
+            }
+            assertEquals(403, spawnCode, "spawn under RBAC denial must propagate 403");
+        } finally {
+            client.serviceAccounts().inNamespace(ns).withName("rbac-restricted").delete();
+            client.rbac().roles().inNamespace(ns).withName("rbac-empty").delete();
+            client.rbac().roleBindings().inNamespace(ns).withName("rbac-restricted-binding").delete();
+        }
+    }
+
+    @Test
     void permanentBackoffExhaustionMapsToLost() throws Exception {
         var o = new K8sWorkerBackendOps(client, K8sWorkerConfig.builder(ns, "busybox:latest")
                 .command(List.of("false")).permanentBackoffLimit(1).build());
