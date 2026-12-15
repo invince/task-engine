@@ -126,7 +126,7 @@ class LocalConformanceTest extends AbstractEngineConformanceTest {
         fork.submit(sized, "big");
         fork.submit(sized, "ok");
         fork.seal();
-        var joined = fork.join(Duration.ofSeconds(15));
+        var joined = fork.join(Duration.ofSeconds(15), new io.github.invince.taskengine.api.JoinOptions(io.github.invince.taskengine.api.JoinOptions.FailureMode.WAIT_ALL, true, false, false));
         assertEquals(List.of("ok"), joined.results().stream().map(r -> r.value()).toList(),
                 "joined state=" + joined.state() + " results=" + joined.results() + " failures=" + joined.failures()
                         + " dlq=" + engine.listDeadLetters(10));

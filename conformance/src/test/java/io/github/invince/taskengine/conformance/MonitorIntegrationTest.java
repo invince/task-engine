@@ -61,7 +61,11 @@ class MonitorIntegrationTest {
             fork.submit(type, "flaky");
             fork.submit(type, "bad");
             fork.seal();
-            var joined = fork.join(Duration.ofSeconds(30));
+            // WAIT_ALL: the default FAIL_FAST join returns as soon as the
+            // fatal task dead-letters, before the flaky task's retry settles.
+            var joined = fork.join(Duration.ofSeconds(30),
+                    new io.github.invince.taskengine.api.JoinOptions(
+                            io.github.invince.taskengine.api.JoinOptions.FailureMode.WAIT_ALL, true, false, false));
             assertEquals(2, joined.results().size(), label + " joined=" + joined
                     + " flakyCalls=" + flakyCalls.get() + " forkStatus=" + fork.status());
             assertEquals(1, joined.failures().size(), label);
