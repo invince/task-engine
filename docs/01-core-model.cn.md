@@ -440,7 +440,7 @@ Task：
 每条规则必须有稳定 `ruleId`；路由只在提交时评估一次，`RouteDecision{ruleId, targetQueue}`
 随任务写入 envelope 并在同一次 `apply` 中落进 ledger（重试/reclaim 不重新评估），
 并通过 `TaskRef`/`JoinResult` 可查，`router.explain(...)` 可复现判定。
-当前 facade 只有 `dispatch`/`call`/`explain`（聚合 fork 句柄为未来扩展项）；无跨 engine 原子性。
+facade 提供 `dispatch`/`call`/`explain` 与 `fork(...)`：后者返回聚合 `RoutedFork`，每次 submit 单独路由、在目标 engine 上懒建子 fork（决策照上述入账），`seal` 扇出到全部子 fork，`join` 等全部子 fork 并按路由器级提交序合并 results/failures/cancelled（状态优先级 EXPIRED > CANCELLED > TIMED_OUT > COMPLETED_WITH_FAILURES > COMPLETED；`failureMode` 传给各子 fork，但不缩短聚合等待）。聚合句柄的 id 不是 ledger fork id。无跨 engine 原子性：批量提交中途崩溃可能已提交的在跑、其余丢失，仅靠 `TaskOptions.idempotencyKey` 兜底。
 
 
 **一引擎一 type（默认约定）**：默认引擎恰服务一个 task type，构造时强制。槽位、优先级与 claim 顺序都是队列全局的，多个 type 同引擎会让一类饿死另一类且无公平机制可挡；隔离靠拓扑保证（每 type 一个引擎/队列，经路由或 outbox relay 定向组合）。带 per-type 槽位保留的多 type 引擎变体留待以后扩展。

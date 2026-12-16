@@ -25,8 +25,10 @@ import org.slf4j.LoggerFactory;
  * (Envelope.route / TaskRecord.route) and returned on the TaskRef, so the
  * ledger stays auditable after the fact.
  *
- * <p>v2.0 scope is dispatch/call only; merging results across engines
- * (RoutedFork) is a later-version item.
+ * <p>{@link #fork} returns a {@link RoutedFork}: an aggregate batch handle
+ * whose submits are routed individually and whose join merges the sub-forks
+ * of every target engine (see {@link RoutedFork} for the semantics and the
+ * explicitly un-promised boundaries).
  */
 public final class RoutedEngine implements TaskDispatcher {
     private static final Logger log = LoggerFactory.getLogger(RoutedEngine.class);
@@ -47,10 +49,10 @@ public final class RoutedEngine implements TaskDispatcher {
         return new Builder();
     }
 
-    private record Evaluated(RouteDecision decision, TaskEngine target) {}
+    record Evaluated(RouteDecision decision, TaskEngine target) {}
 
     @SuppressWarnings("unchecked")
-    private <I, O> Evaluated evaluate(TaskType<I, O> type, I input, TaskOptions options) {
+    <I, O> Evaluated evaluate(TaskType<I, O> type, I input, TaskOptions options) {
         Objects.requireNonNull(type, "type");
         for (RouteRule<?> raw : rules) {
             if (!raw.matchesType(type.id())) continue;
@@ -64,6 +66,16 @@ public final class RoutedEngine implements TaskDispatcher {
         var decision = new RouteDecision(FALLBACK_RULE_ID, fallback.config().queue(), Instant.now());
         log.debug("routed type={} rule=fallback target={}", type.id(), decision.targetQueue());
         return new Evaluated(decision, fallback);
+    }
+
+    /** Aggregate batch handle across the routed engines (see {@link RoutedFork}). */
+    public <R> RoutedFork<R> fork(ForkOptions options) {
+        return new RoutedFork<>(this, options);
+    }
+
+    /** Aggregate batch handle with default options. */
+    public <R> RoutedFork<R> fork(String name) {
+        return fork(ForkOptions.defaults(name));
     }
 
     /** Evaluate routing without submitting anything. */
@@ -108,7 +120,7 @@ public final class RoutedEngine implements TaskDispatcher {
         return joined.results().get(0).value();
     }
 
-    private <I, O> TaskRef submit(Evaluated ev, Fork<O> fork, TaskType<I, O> type, I input, TaskOptions options) {
+    <I, O> TaskRef submit(Evaluated ev, Fork<O> fork, TaskType<I, O> type, I input, TaskOptions options) {
         if (ev.target() instanceof EngineImpl impl) {
             return impl.submitRouted(fork, type, input, options, ev.decision());
         }
@@ -119,7 +131,7 @@ public final class RoutedEngine implements TaskDispatcher {
         return new TaskRef(ref.taskId(), ref.forkId(), ref.sequence(), ref.typeId(), ev.decision());
     }
 
-    private static TaskOptions optionsOf(TaskOptions options) {
+    static TaskOptions optionsOf(TaskOptions options) {
         return options == null ? TaskOptions.defaults() : options;
     }
 

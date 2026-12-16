@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import io.github.invince.taskengine.TaskEngine;
 import io.github.invince.taskengine.TaskEngines;
 import io.github.invince.taskengine.api.EngineConfig;
+import io.github.invince.taskengine.api.FatalTaskException;
+import io.github.invince.taskengine.api.JoinOptions;
+import io.github.invince.taskengine.model.JoinState;
 import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskDispatcher;
 import io.github.invince.taskengine.api.TaskType;
@@ -59,9 +62,15 @@ class RoutedIntegrationTest {
     private final TaskType<Integer, String> clientType = TaskType.of("route.it.echo", Integer.class, String.class,
             (in, ctx) -> in + "@client");
     private final TaskType<Integer, String> smallType = TaskType.of("route.it.echo", Integer.class, String.class,
-            (in, ctx) -> in + "@local");
+            (in, ctx) -> {
+                if (in < 0) throw new FatalTaskException("neg@" + in);
+                return in + "@local";
+            });
     private final TaskType<Integer, String> largeType = TaskType.of("route.it.echo", Integer.class, String.class,
-            (in, ctx) -> in + "@redis");
+            (in, ctx) -> {
+                if (in < 0) throw new FatalTaskException("neg@" + in);
+                return in + "@redis";
+            });
 
     private EngineConfig config(String queue) {
         return EngineConfig.builder()
@@ -136,5 +145,37 @@ class RoutedIntegrationTest {
         var routed = router();
         assertEquals(largeQueue, routed.explain(clientType, 101).targetQueue());
         assertEquals(small.config().queue(), routed.explain(clientType, 1).targetQueue());
+    }
+
+    @Test
+    void routedForkMergesResultsAcrossLocalAndRedisInSubmitOrder() {
+        var routed = router();
+        var fork = routed.fork("it-routed-fork");
+        fork.submit(clientType, 150);  // -> redis
+        fork.submit(clientType, 5);    // -> local
+        fork.submit(clientType, 250);  // -> redis
+        fork.submit(clientType, 7);    // -> local
+        fork.seal();
+        var joined = fork.join(Duration.ofSeconds(30)).requireAllSucceeded();
+        assertEquals(List.of("150@redis", "5@local", "250@redis", "7@local"),
+                joined.results().stream().map(r -> r.value()).toList(),
+                "merged results must follow router-level submit order across backends");
+        assertEquals(0, joined.pending());
+    }
+
+    @Test
+    void routedForkMergesFailuresAcrossEngines() {
+        var routed = router();
+        var fork = routed.fork("it-routed-fail");
+        fork.submit(clientType, 5);    // local: succeeds
+        fork.submit(clientType, -150); // redis: fatal failure -> DLQ
+        fork.submit(clientType, -5);   // local: fatal failure -> DLQ
+        fork.seal();
+        var joined = fork.join(Duration.ofSeconds(30),
+                new JoinOptions(JoinOptions.FailureMode.WAIT_ALL, true, false, false));
+        assertEquals(JoinState.COMPLETED_WITH_FAILURES, joined.state());
+        assertEquals(1, joined.results().size());
+        assertEquals(2, joined.failures().size(), "one failure from each engine: " + joined.failures());
+        assertEquals(0, joined.pending());
     }
 }
