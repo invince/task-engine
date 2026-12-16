@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -21,13 +21,78 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Build and test (Testcontainers suites included)
-        # One retry: Maven Central occasionally answers 429 (rate limit) on
-        # plugin/dependency resolution, which fails the build before any test runs.
+      # Attempt 1: run once and keep the first Surefire reports. A test
+      # failure is never masked by a blanket retry (that hid races before);
+      # only a detected Maven Central 429 during dependency resolution
+      # earns a second attempt, after a separate dependency prefetch.
+      - name: Build and test (attempt 1)
+        id: attempt1
+        continue-on-error: true
         run: |
-          mvn -B -s .github/maven-settings.xml clean test || {
-            echo "::warning::build failed, retrying once (transient Central 429?)"
-            sleep 60
-            mvn -B -s .github/maven-settings.xml clean test
-          }
-
+          set -o pipefail
+          mvn -B -s .github/maven-settings.xml clean test 2>&1 | tee attempt1.log
+      - name: Archive attempt-1 reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-attempt1
+          path: |
+            **/target/surefire-reports/
+            attempt1.log
+          if-no-files-found: ignore
+      - name: Detect transient Central 429
+        id: detect429
+        if: steps.attempt1.outcome == 'failure'
+        run: |
+          if grep -Eiq 'status code: 429|429 Too Many|Too Many Requests|ratelimit|Could not transfer artifact' attempt1.log; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::attempt 1 failed with a Maven Central rate-limit signature; will prefetch dependencies and retry once"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            echo "attempt 1 failure does not look like a Central 429; not retrying (see surefire-attempt1 artifact)"
+          fi
+      - name: Prefetch dependencies (retry with backoff)
+        if: steps.detect429.outputs.retry == 'true'
+        run: |
+          set -o pipefail
+          for i in 1 2 3 4 5; do
+            echo "prefetch attempt $i"
+            if mvn -B -s .github/maven-settings.xml -U dependency:resolve dependency:resolve-plugins; then
+              break
+            fi
+            echo "::warning::prefetch attempt $i failed; sleeping 30s"
+            sleep 30
+          done
+      - name: Build and test (attempt 2, only after 429)
+        id: attempt2
+        if: steps.detect429.outputs.retry == 'true'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          sleep 30
+          mvn -B -s .github/maven-settings.xml clean test 2>&1 | tee attempt2.log
+      - name: Archive attempt-2 reports
+        if: always() && steps.detect429.outputs.retry == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-attempt2
+          path: |
+            **/target/surefire-reports/
+            attempt2.log
+          if-no-files-found: ignore
+      - name: Gate
+        run: |
+          if [ "${{ steps.attempt1.outcome }}" = "success" ]; then
+            echo "attempt 1 passed"
+            exit 0
+          fi
+          if [ "${{ steps.detect429.outputs.retry }}" != "true" ]; then
+            echo "::error::attempt 1 failed (not a Central 429); see surefire-attempt1 artifact"
+            exit 1
+          fi
+          if [ "${{ steps.attempt2.outcome }}" = "success" ]; then
+            echo "attempt 2 passed after 429 prefetch"
+            exit 0
+          fi
+          echo "::error::attempt 2 failed after 429 prefetch; see surefire-attempt1 and surefire-attempt2 artifacts"
+          exit 1
