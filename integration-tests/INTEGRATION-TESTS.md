@@ -95,5 +95,4 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 
 ## Not yet covered
 
-- Deleting a nonexistent Job, error propagation under RBAC denial
-- Scale behavior under many distinct idempotency keys spawned concurrently
+- True Sentinel failover (deferred by decision, see `docs/03` 11)
