@@ -15,7 +15,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK (Testconta
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # cross-backend feature matrix (IT-01..IT-06)
 ```
 
-Totals (2026-12): **323 test methods declared under `src/test`**, plus **26 abstract
+Totals (2026-12): **331 test methods declared under `src/test`**, plus **26 abstract
 TCK scenarios** in `AbstractEngineConformanceTest` executed on both backends
 (local + redis), plus 5 parameterized feature-matrix scenarios ×2 backends.
 
@@ -154,13 +154,13 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 |---|---|
 | core (85) | `LedgerPolicyTest` 8 · `LedgerPolicyEdgeTest` 8 · `RetryPolicyTest` 5 · `EngineConfigTest` 5 · `HandlerRegistryTest` 4 · `LifecycleChainTest` 3 · `ModelValuesTest` 8 · `ApiValuesTest` 11 · `RoutedEngineTest` 15 · `ChainValidationTest` 7 · `SpiHelpersTest` 7 |
 | task-local (73) | `LocalEngineTest` 6 · `LocalBehaviorTest` 12 · `WorkerPullBehaviorTest` 4 · `RoutedEngineTest` 6 · `DLQReadTest` 1 · `OutboxTest` 10 · `ChainedEngineTest` 21 · `LocalCodecTest` 5 · `LocalTaskEnginesExtraTest` 3 · `LocalFaultsTest` 4 (incl. compensation/cancel-rollback/batch-compensation and chain P5–P8 cases) |
-| task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
+| task-redis (21) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 · `RedisOpsUnitTest` 5 |
 | worker-local (7) | `LocalWorkerBackendOpsTest` 3 · `LocalWorkerBackendOpsExtraTest` 4 |
 | worker-k8s (14) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4 (fake-API unit tests; real-cluster tests moved to integration-tests) |
 | integration-tests (32, env-gated) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 24 + `RedisK8sIntegrationTest` 7 (Redis+K8s end-to-end) |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (20) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 · `TaskEngineK8sWorkerAssemblyTest` 4 · `OpenTelemetryLifecycleTest` 5 · `ActuatorHttpEndToEndTest` 2 · `TaskEngineRedisAssemblyTest` 1 |
-| admin (18) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 · `TaskEngineAdminMutationsEndpointTest` 4 · `TaskEngineAdminMonitorViewTest` 5 |
+| admin (21) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 · `TaskEngineAdminMutationsEndpointTest` 4 · `TaskEngineAdminMonitorViewTest` 5 · `AuditIdentityTest` 3 |
 | conformance (declared 31 + abstract 26×2) | `FeatureIntegrationTest` 6 (5 ×2 backends + join wake-up) · `RoutedIntegrationTest` 5 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 6 (two-node fencing ×2, poison, retention, CLIENT-PAUSE partition, promotion exactly-once) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 · `RedisCommandAccountingTest` 1 |
 | monitor-local (2) | `InMemoryMonitorTest` 2 |
 | monitor-jdbc (1) | `JdbcMonitorTest` 1 (H2) |
