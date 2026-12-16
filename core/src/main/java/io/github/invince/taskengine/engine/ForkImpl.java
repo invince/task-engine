@@ -119,33 +119,48 @@ final class ForkImpl<R> implements Fork<R> {
         if (opts.autoSeal()) seal();
         ensureCreated();
         long deadline = started + timeout.toNanos();
-        while (true) {
-            // Poll head fields only (forkOnly projection): a full snapshot
-            // re-reads every task record per poll, which at 5-10ms intervals
-            // on large forks saturates the backend and starves workers
-            // (the Redis concurrency>=4 join degradation, docs/13 §9).
-            // The full snapshot is read once, only when returning.
-            ForkSnapshot snap = engine.ledger().snapshot(forkId,
-                    io.github.invince.taskengine.model.SnapshotProjection.forkOnly());
-            boolean terminal = snap.state() == ForkState.DONE || snap.state() == ForkState.CANCELLED
-                    || snap.state() == ForkState.EXPIRED;
-            boolean failFast = opts.failureMode() == JoinOptions.FailureMode.FAIL_FAST && snap.failed() > 0;
-            if (terminal || failFast) {
-                JoinState state = switch (snap.state()) {
-                    case DONE -> snap.failed() > 0 || snap.cancelled() > 0
-                            ? JoinState.COMPLETED_WITH_FAILURES : JoinState.COMPLETED;
-                    case CANCELLED -> JoinState.CANCELLED;
-                    case EXPIRED -> JoinState.EXPIRED;
-                    default -> JoinState.COMPLETED_WITH_FAILURES;
-                };
-                return buildResult(engine.ledger().snapshot(forkId), state,
-                        Duration.ofNanos(System.nanoTime() - started));
+        // Subscribe BEFORE the first snapshot (no lost wake-up: a settle
+        // between snapshot and wait still leaves a permit). The wait is
+        // always capped at joinPollInterval, so a backend whose SignalBus is
+        // the no-op default keeps the documented poll fallback.
+        java.util.concurrent.Semaphore wakeup = new java.util.concurrent.Semaphore(0);
+        try (io.github.invince.taskengine.model.Subscription sub =
+                     engine.ledger().subscribe(forkId, wakeup::release)) {
+            while (true) {
+                // Poll head fields only (forkOnly projection): a full snapshot
+                // re-reads every task record per poll, which at 5-10ms intervals
+                // on large forks saturates the backend and starves workers.
+                // The full snapshot is read once, only when returning.
+                ForkSnapshot snap = engine.ledger().snapshot(forkId,
+                        io.github.invince.taskengine.model.SnapshotProjection.forkOnly());
+                boolean terminal = snap.state() == ForkState.DONE || snap.state() == ForkState.CANCELLED
+                        || snap.state() == ForkState.EXPIRED;
+                boolean failFast = opts.failureMode() == JoinOptions.FailureMode.FAIL_FAST && snap.failed() > 0;
+                if (terminal || failFast) {
+                    JoinState state = switch (snap.state()) {
+                        case DONE -> snap.failed() > 0 || snap.cancelled() > 0
+                                ? JoinState.COMPLETED_WITH_FAILURES : JoinState.COMPLETED;
+                        case CANCELLED -> JoinState.CANCELLED;
+                        case EXPIRED -> JoinState.EXPIRED;
+                        default -> JoinState.COMPLETED_WITH_FAILURES;
+                    };
+                    return buildResult(engine.ledger().snapshot(forkId), state,
+                            Duration.ofNanos(System.nanoTime() - started));
+                }
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return buildResult(engine.ledger().snapshot(forkId), JoinState.TIMED_OUT,
+                            Duration.ofNanos(System.nanoTime() - started));
+                }
+                try {
+                    wakeup.tryAcquire(Math.min(remaining, engine.config().joinPollInterval().toNanos()),
+                            java.util.concurrent.TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return buildResult(engine.ledger().snapshot(forkId), JoinState.TIMED_OUT,
+                            Duration.ofNanos(System.nanoTime() - started));
+                }
             }
-            if (System.nanoTime() >= deadline) {
-                return buildResult(engine.ledger().snapshot(forkId), JoinState.TIMED_OUT,
-                        Duration.ofNanos(System.nanoTime() - started));
-            }
-            sleepQuietly(engine.config().joinPollInterval());
         }
     }
 

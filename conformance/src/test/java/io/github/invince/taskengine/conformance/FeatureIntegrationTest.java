@@ -33,6 +33,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.testcontainers.containers.GenericContainer;
@@ -60,6 +61,11 @@ class FeatureIntegrationTest {
     enum Backend { LOCAL, REDIS }
 
     private TaskEngine newEngine(Backend backend, String scenario, HandlerRegistry registry) {
+        return newEngine(backend, scenario, registry, Duration.ofMillis(20));
+    }
+
+    private TaskEngine newEngine(Backend backend, String scenario, HandlerRegistry registry,
+                                 Duration joinPollInterval) {
         String queue = "it-" + scenario + "-" + UUID.randomUUID().toString().substring(0, 8);
         EngineConfig config = EngineConfig.builder()
                 .queue(queue)
@@ -68,7 +74,7 @@ class FeatureIntegrationTest {
                 .concurrency(4)
                 .claimTimeout(Duration.ofMillis(100))
                 .visibilityTimeout(Duration.ofSeconds(5))
-                .joinPollInterval(Duration.ofMillis(20))
+                .joinPollInterval(joinPollInterval)
                 .build();
         return switch (backend) {
             case LOCAL -> LocalTaskEngines.local(config, registry);
@@ -187,6 +193,27 @@ class FeatureIntegrationTest {
             // claim order with a polling cycle is best-effort in a 2-slot engine; assert high ran at all early:
             // (concurrency is 4 here, so strict order is not guaranteed by the harness — check both ran)
             assertEquals(2, order.size());
+        }
+    }
+
+    @Test
+    void joinIsWokenBySettleSignalInsteadOfThePollInterval() {
+        // The local backend implements the SignalBus, so join must return on the
+        // settle notification even with a 10s poll interval. (Redis currently
+        // leaves the SignalBus a no-op and relies on the poll fallback.)
+        var echo = TaskType.of("it.echo", String.class, String.class, (in, ctx) -> in);
+        try (TaskEngine engine = newEngine(Backend.LOCAL, "wakeup", HandlerRegistry.of(echo),
+                Duration.ofSeconds(10))) {
+            engine.start();
+            var fork = engine.fork(ForkOptions.defaults("it-wakeup"));
+            fork.submit(echo, "x");
+            fork.seal();
+            long t0 = System.nanoTime();
+            var joined = fork.join(Duration.ofSeconds(20));
+            long ms = Duration.ofNanos(System.nanoTime() - t0).toMillis();
+            assertEquals(JoinState.COMPLETED, joined.state());
+            assertTrue(ms < 5_000,
+                    "join must be woken by the settle signal, not the 10s poll; took " + ms + "ms");
         }
     }
 }

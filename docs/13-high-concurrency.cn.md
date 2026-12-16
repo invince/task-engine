@@ -145,9 +145,10 @@ local = 进程内后端，redis = 同机环回 `redis:7-alpine`，WAIT 0）：
 `EnginePerfGateTest` 门槛已按新基线收紧（约 4x 余量）。
 
 **B4（2026-12-16）**：c4/500 下 payload 大小 vs 吞吐：16 B → 397/s、1 KB → 453/s、64 KB → 297/s
-（64 KB 约降 30%，来自 codec + Redis 字节数）。join 唤醒延迟受轮询粒度约束：join 只轮询
-（`joinPollInterval`，默认 200ms），未使用 ledger 级 `SignalBus` 订阅，故实测平均 join 延迟 5ms 轮询时 23ms、
-50ms 轮询时 52ms。把 pub/sub 接入 join 是候选改进，尚未实现。
+（64 KB 约降 30%，来自 codec + Redis 字节数）。join 唤醒：2026-12-16 起 join 在首次快照前订阅 ledger 的 `SignalBus` 并等待通知，
+以 `joinPollInterval`（默认 200ms）为轮询兜底上限。local 后端实现了 SignalBus（进程内监听）；
+Redis 后端仍为 no-op，故分布式 join 仍是轮询约束（实测 5ms 轮询时平均 23ms、50ms 时 52ms）。
+实现 Redis 订阅端是候选改进，尚未做。
 
 **B2**：100k fork 仅保留 benchmark 记录（手动 `EngineBenchmark`）；CI 保留 20k fork 完成测试
 （`LocalConformanceTest`，约 13s）。100k 每次 CI 跑太慢太重，不作门槛。

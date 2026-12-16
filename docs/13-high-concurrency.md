@@ -152,11 +152,13 @@ after finishing the current delivery); only ABORT interrupts. Gates in
 
 **B4 (2026-12-16)**: payload size vs throughput at c4/500: 16 B → 397/s,
 1 KB → 453/s, 64 KB → 297/s (large payloads cost ~30% at 64 KB, codec + Redis
-bytes). Join wake-up latency is poll-bound: join polls
-(`joinPollInterval`, default 200 ms) and does not use the ledger-level
-`SignalBus` subscription, so average join latency measured 23 ms at a 5 ms
-poll and 52 ms at a 50 ms poll. Wiring pub/sub into join is a candidate
-improvement, not implemented.
+bytes). Join wake-up: since 2026-12-16 join subscribes to the ledger `SignalBus`
+before its first snapshot and waits on the notification, capped by
+`joinPollInterval` (default 200 ms) as the poll fallback. The local backend
+implements the SignalBus (in-process watchers); the Redis backend still
+leaves it a no-op, so distributed join remains poll-bound there (measured
+23 ms average at a 5 ms poll and 52 ms at a 50 ms poll). Implementing the
+Redis subscriber is a candidate improvement, not done.
 
 **B2**: the 100k-fork case stays benchmark-only (manual `EngineBenchmark`);
 CI keeps the 20k-fork completion test (`LocalConformanceTest`, ~13 s). 100k is
