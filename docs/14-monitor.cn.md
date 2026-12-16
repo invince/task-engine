@@ -119,3 +119,33 @@ CREATE INDEX ix_monitor_type  ON iw_monitor_event (queue, type_id, kind);
   加聚合 monitor（内存与 JDBC/H2）：submit×3、一次
   重试后成功、一次死信；断言 SUBMITTED/SUCCEEDED/RETRIED/
   DEAD_LETTERED 计数、错误捕获，以及经 `EngineBackend` 聚合的重复 record 去重。
+
+## 6. Admin API（只读，actuator）
+
+挂在现有 `taskengine` actuator 端点下（`task-engine-admin` 模块）：
+
+```
+GET /actuator/taskengine/monitor/{name}?since=&kind=&typeId=&limit=&format=
+```
+
+一个读操作返回完整报告（selector 只能表达路径段，单一 `/monitor/{name}` 操作避免映射歧义）：
+
+| 参数 | 默认 | 约束 |
+|---|---|---|
+| `since` | 24 小时前 | ISO-8601 instant；非法 → 400 |
+| `kind` | 全部 | `MonitorEventKind`（不区分大小写）；非法 → 400 |
+| `typeId` | 全部 | |
+| `limit` | 20 | HTTP 面夹到 [1, 500]（后端上限仍为 10k） |
+| `format` | `full` | `summary` 不返回事件 |
+
+响应：`{engine, queue, monitorWired, since, generatedAt, snapshot{terminal, errors,
+avgDurationMs, maxDurationMs, counts[{typeId, kind, count}]}, events[{taskId, forkId, typeId,
+attempt, kind, errorType, errorMessage, occurredAt, startedAt, durationMs}], eventsTruncated}`。
+
+- `monitorWired=false` 表示未接 monitor store（全零、无事件），以便与「没有事件」区分。
+- 命中 `limit` 时 `eventsTruncated=true`（向后台请求 `limit+1` 判断）；增量消费用 `since` 再查。
+- **只读**：仅 GET。`purge`（删除操作）只留在 Java API、不经 HTTP 暴露；将来若有 HTTP 写操作，
+  归入带审计的 opt-in `taskengineMutations` 端点。
+- 事件永不含 payload/result（见 §3）。计数按 `(typeId, kind)` 排序。
+- 测试：`TaskEngineAdminMonitorViewTest`（NoOp 报告、过滤、limit/截断、summary、since 窗口、
+  未知 engine → 404、非法 kind/since → 400）。

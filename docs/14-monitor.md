@@ -129,3 +129,36 @@ CREATE INDEX ix_monitor_type  ON iw_monitor_event (queue, type_id, kind);
   retry-then-success, one dead-letter; asserts SUBMITTED/SUCCEEDED/RETRIED/
   DEAD_LETTERED counts, error capture, and re-record dedupe through the
   `EngineBackend` aggregate.
+
+## 6. Admin API (read-only, actuator)
+
+Exposed on the existing `taskengine` actuator endpoint (`task-engine-admin` module):
+
+```
+GET /actuator/taskengine/monitor/{name}?since=&kind=&typeId=&limit=&format=
+```
+
+One read operation returns a full report (selectors can only express path segments, so a single
+`/monitor/{name}` operation avoids ambiguous mappings):
+
+| Param | Default | Constraint |
+|---|---|---|
+| `since` | 24h ago | ISO-8601 instant; invalid -> 400 |
+| `kind` | all | `MonitorEventKind` (case-insensitive); invalid -> 400 |
+| `typeId` | all | |
+| `limit` | 20 | clamped to [1, 500] on the HTTP surface (backend cap stays 10k) |
+| `format` | `full` | `summary` omits events |
+
+Response: `{engine, queue, monitorWired, since, generatedAt, snapshot{terminal, errors,
+avgDurationMs, maxDurationMs, counts[{typeId, kind, count}]}, events[{taskId, forkId, typeId,
+attempt, kind, errorType, errorMessage, occurredAt, startedAt, durationMs}], eventsTruncated}`.
+
+- `monitorWired=false` reports an unwired store (zeros, no events) so callers can tell it apart
+  from "no events".
+- `eventsTruncated` is set when `limit` was hit (request `limit+1` from the backend); incremental
+  consumers re-query with `since`.
+- **Read-only**: GET only. `purge` (a delete) stays on the Java API and is not exposed over HTTP;
+  any future HTTP mutation belongs to the opt-in `taskengineMutations` endpoint, which is audited.
+- Events never carry payload/result (see §3). Counts are sorted by `(typeId, kind)`.
+- Tests: `TaskEngineAdminMonitorViewTest` (NoOp reporting, filtering, limit/truncation, summary,
+  since window, unknown engine -> 404, invalid kind/since -> 400).
