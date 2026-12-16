@@ -206,9 +206,22 @@ public final class RedisTaskBackendOps implements TaskBackendOps {
         return withJedis(jedis -> {
             ensureGroup(jedis, lane);
             XReadGroupParams params = XReadGroupParams.xReadGroupParams().count(1);
-            List<Map.Entry<String, List<StreamEntry>>> result = jedis.xreadGroup(
-                    config.consumerGroup(), request.consumerId(), params,
-                    Map.of(lane, StreamEntryID.XREADGROUP_UNDELIVERED_ENTRY));
+            List<Map.Entry<String, List<StreamEntry>>> result;
+            try {
+                result = jedis.xreadGroup(
+                        config.consumerGroup(), request.consumerId(), params,
+                        Map.of(lane, StreamEntryID.XREADGROUP_UNDELIVERED_ENTRY));
+            } catch (JedisDataException e) {
+                // NOGROUP: the stream/group vanished underneath us (Redis
+                // restarted with an empty data set, e.g. a replaced pod).
+                // Forget the cached ensure so the next claim recreates the
+                // group instead of failing forever.
+                if (e.getMessage() != null && e.getMessage().contains("NOGROUP")) {
+                    groupsEnsured.remove(lane);
+                    return null;
+                }
+                throw e;
+            }
             if (result == null || result.isEmpty()) return null;
             List<StreamEntry> entries = result.get(0).getValue();
             if (entries == null || entries.isEmpty()) return null;

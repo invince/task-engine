@@ -54,7 +54,9 @@ import redis.clients.jedis.Jedis;
  * image (env TASKENGINE_POD_WORKER_IMAGE, default taskengine/pod-worker:e2e)
  * to be present in the cluster's image store (k3d image import).
  * Cases: E1 basic flow; E2 pod kill mid-task → lease reclaim by replacement
- * pod; E3 scale (50 tasks); E4 ONESHOT workers; E5 unpullable worker image.
+ * pod; E3 scale (50 tasks); E4 ONESHOT workers; E5 unpullable worker image;
+ * E6 graceful drain on SIGTERM; E7 pod worker reconnects after the Redis
+ * pod is killed and replaced behind the same Service.
  */
 @EnabledIfEnvironmentVariable(named = "TASKENGINE_K8S_E2E", matches = "true")
 class RedisK8sIntegrationTest {
@@ -373,6 +375,76 @@ class RedisK8sIntegrationTest {
             assertEquals(JoinState.TIMED_OUT, joined.state(),
                     "join must time out when pods cannot start, joined=" + joined);
             assertTrue(joined.results().isEmpty(), "no results without workers: " + joined);
+        } finally {
+            engine.close();
+        }
+        awaitJobsGone(queue);
+    }
+
+    @Test
+    void podWorkerReconnectsAfterRedisPodKilledAndReplaced() throws Exception {
+        String queue = newQueue();
+        TaskEngine engine = newEngine(queue, SpawnMode.EAGER, WorkerKind.PERMANENT,
+                env("TASKENGINE_POD_WORKER_IMAGE", "taskengine/pod-worker:e2e"), Map.of());
+        try {
+            engine.start();
+            var fork1 = engine.fork(ForkOptions.defaults("e2e-reconnect-1"));
+            fork1.submit(upper(), "slow:2000:before-restart");
+            fork1.seal();
+            assertEquals(List.of("BEFORE-RESTART"),
+                    fork1.join(Duration.ofSeconds(180)).requireAllSucceeded()
+                            .results().stream().map(r -> r.value()).toList());
+            awaitTrue("worker pod executed first task", () -> workerPods(queue).stream()
+                    .anyMatch(p -> podLog(p).contains("executing:slow:2000:before-restart")), 60);
+            // Snapshot every pre-kill worker pod (name -> uid); the reconnect
+            // proof below is that one of these very pods (same uid, never
+            // restarted) executes again after the Redis replacement.
+            Map<String, String> workersBefore = new HashMap<>();
+            for (var p : workerPods(queue)) {
+                if ("Running".equals(p.getStatus().getPhase())) {
+                    workersBefore.put(p.getMetadata().getName(), p.getMetadata().getUid());
+                }
+            }
+            assertTrue(!workersBefore.isEmpty(), "at least one worker pod must be Running");
+
+            // Kill the Redis pod; the Deployment replaces it behind the same
+            // Service (the submit-side port-forward dies with the old pod).
+            var redisPods = client.pods().inNamespace(ns).withLabel("app", "redis").list().getItems();
+            String oldRedisName = redisPods.get(0).getMetadata().getName();
+            String oldRedisUid = redisPods.get(0).getMetadata().getUid();
+            client.pods().inNamespace(ns).withName(oldRedisName).delete();
+            awaitTrue("replacement redis pod Running", () -> client.pods().inNamespace(ns)
+                    .withLabel("app", "redis").list().getItems().stream()
+                    .anyMatch(p -> "Running".equals(p.getStatus().getPhase())
+                            && !oldRedisUid.equals(p.getMetadata().getUid())), 120);
+            String newRedisPod = client.pods().inNamespace(ns).withLabel("app", "redis").list().getItems().stream()
+                    .filter(p -> !oldRedisUid.equals(p.getMetadata().getUid()))
+                    .findFirst().orElseThrow().getMetadata().getName();
+            // Rebind on the same local port so the already-running submit-side
+            // engine's pool reconnects to the replacement pod.
+            portForward.close();
+            portForward = client.pods().inNamespace(ns).withName(newRedisPod).portForward(6379, redisLocalPort);
+            awaitTrue("redis answers PING via rebound port-forward", () -> {
+                try (Jedis jedis = new Jedis("127.0.0.1", redisLocalPort)) {
+                    return "PONG".equals(jedis.ping());
+                } catch (RuntimeException e) {
+                    return false;
+                }
+            }, 60);
+
+            // The same worker pod (never restarted) must reconnect through
+            // the Service and execute again against the fresh Redis.
+            var fork2 = engine.fork(ForkOptions.defaults("e2e-reconnect-2"));
+            fork2.submit(upper(), "slow:2000:after-restart");
+            fork2.seal();
+            assertEquals(List.of("AFTER-RESTART"),
+                    fork2.join(Duration.ofSeconds(180)).requireAllSucceeded()
+                            .results().stream().map(r -> r.value()).toList(),
+                    "pod worker must reconnect to the replacement Redis and execute");
+            awaitTrue("a pre-kill worker pod (same uid) executed after restart", () -> workerPods(queue).stream()
+                    .anyMatch(p -> p.getMetadata().getUid().equals(
+                                    workersBefore.get(p.getMetadata().getName()))
+                            && podLog(p).contains("executing:slow:2000:after-restart")), 60);
         } finally {
             engine.close();
         }

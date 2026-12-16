@@ -243,8 +243,9 @@ class ChainOutboxDualBackendIntegrationTest {
             chain.dispatch(order, "A1");
             awaitTrue("notify received exactly the chained payload",
                     () -> notifyReceived.equals(List.of("stage2:processed:A1")));
-            // Relay must have redelivered (same entry id, deduped by the
-            // target fork's idempotency key) and eventually marked sent.
+            // Relay must have redelivered (same entry id; side effect deduped
+            // by the handler on entry id — the relay is at-least-once and the
+            // handler may execute more than once) and eventually marked sent.
             awaitTrue("outbox pending drained after redelivery",
                     () -> realOps.pollOutbox(10).isEmpty());
             Thread.sleep(400);

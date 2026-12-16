@@ -242,9 +242,10 @@ sequenceDiagram
 
 1. **终态 drain**：`Worker` 先跑终态钩子，再把收集器交给 `ledger.onSucceed/onFail`，以 `AppendOutbox` mutation 并入终态 `TransitionPlan`；
 2. **原子落账**：后端整批 apply 或全不 apply——本地在 fork 锁内往内存 outbox 列表追加，Redis 在与终态写入同一段 Lua 里把编码后的条目 `RPUSH` 到本队列的 outbox 列表。apply 前崩溃 = 终态和条目一起丢（投递重执行）；apply 后崩溃 = 两者都在；
-3. **Relay 投递**：每个已启动引擎内部的定时线程每 `outboxPollInterval`（默认 200ms）调 `pollOutbox(16)`；逐条按本引擎 registry 查到 type 后提交为独立 fork 的通知任务（entryId 幂等键 + 源链路 tags），seal 之后才 `markOutboxSent`；
+3. **Relay 投递**：每个已启动引擎内部的定时线程每 `outboxPollInterval`（默认 200ms）调 `pollOutbox(16)`；逐条按本引擎 registry 查到 type 后提交为独立 fork 的通知任务（entryId 作本次投递的幂等键 + 源链路 tags），seal 之后才 `markOutboxSent`；
 4. **崩溃窗口**：通知 submit 之后、`markOutboxSent` 之前崩溃 → 同一 entryId 重投（at-least-once，消费方按 entryId 去重）；
 5. **丢弃规则**：重试/取消尝试中收集的条目随收集器丢弃（重执行会重新 enqueue）；type 未在本引擎注册的条目记 error 日志后丢弃，避免毒丸死循环。
+6. **投递合同（2026-12-16 定案）**：relay 为 **at-least-once**，跨投递不去重——每次投递新建目标 fork，fork 内幂等键无法抑制「submit 成功但 `markOutboxSent` 失败」的重投，也无法抑制两个 relay 并发读到同一快照的双投。下游 handler 对同一 entry 可能执行多次，**必须按 `outbox.entryId` tag（或业务键）对副作用去重**；relay 级 exactly-once 不作承诺。覆盖见 `ChainOutboxDualBackendIntegrationTest`（mark 失败重投、第二跳重投、并发双 relay）。
 
 
 ### 6.3 外部 MQ：事务性 outbox + relay

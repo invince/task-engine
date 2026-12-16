@@ -398,6 +398,8 @@ XAUTOCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId>
   已确认的提交也可能在故障中丢失。**定案（用户）**：开 `appendfsync always`（最简单的强持久做法，代价是全机写吞吐下降）。注意它只覆盖单机崩溃窗口；主从切换的复制窗口另外在关键写（`criticalWrite=true` 的 submit/seal `apply` 后）执行 `WAIT <n> <超时>` 等副本确认，两者叠加才完整。
 
 **配置归属（别混）**：`appendfsync` 是 Redis 服务端配置文件（`redis.conf`）的运维项，库代码至多启动时 `CONFIG GET` 后告警、不替你改；`WAIT` 的副本数/超时是 `RedisTaskBackendOps` 的后端配置（默认等 1 个副本），core 只标记哪些 plan 是关键写、不写死任何 Redis 参数。哨兵连接参数（master 名、哨兵节点列表）同样是后端配置经客户端设置传入。详见 `08-atomicity-and-invariants.md` §3。
+
+**故障切换测试（延期定案，2026-12-16）**：真哨兵故障切换测试（Testcontainers 三哨兵 + 副本提升）刻意不进测试套件。在 CI 里编排确定性切换时序慢且不稳定，收益不成比例：它要证明的故障模式已由 CLIENT PAUSE 分区用例、AOF/在线重启混沌用例与上面的关键写 `WAIT` 语义覆盖。待真正运维多节点哨兵部署、或发生真实切换事故后再议；在此之前登记册把 F5 标为延期（deferred）而非已覆盖。
 - Redis Cluster：hash tag 已保证同 slot；每队列一个 slot，按队列分片。
 - 连接池：同一 Redis 的多 engine 共享一个客户端/连接池（逻辑隔离只靠 queue 前缀），勿每 engine 各建一池（见 `docs/13` §6）。
 - 内存：stream 积压 + PEL + fork 状态/结果；必须设置 fork retention 与结果上限。

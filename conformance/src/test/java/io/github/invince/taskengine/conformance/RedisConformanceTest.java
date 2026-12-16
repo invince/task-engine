@@ -11,6 +11,8 @@ import io.github.invince.taskengine.api.HandlerRegistry;
 import io.github.invince.taskengine.api.TaskType;
 import io.github.invince.taskengine.codec.jackson.JacksonCodec;
 import io.github.invince.taskengine.engine.StandardEngineBackendFactory;
+import io.github.invince.taskengine.api.RetryableTaskException;
+import io.github.invince.taskengine.model.RetryPolicy;
 import io.github.invince.taskengine.model.Role;
 import io.github.invince.taskengine.model.SpawnMode;
 import io.github.invince.taskengine.task.redis.RedisBackendConfig;
@@ -410,5 +412,51 @@ class RedisConformanceTest extends AbstractEngineConformanceTest {
         assertEquals(List.of("survived"), joined.results().stream().map(r -> r.value()).toList());
         assertEquals(1, executions.get(),
                 "idempotent submit retry must not duplicate execution");
+    }
+
+    /**
+     * A5/A11/A12: delayed-retry promotion is exactly-once even with two
+     * promoter loops racing on the same queue. Direct Redis-level evidence:
+     * exactly one promoted stream entry for the retry attempt and the
+     * delayed ZSET/HASH drained — executions == 2 alone would not prove it,
+     * because terminal fencing at onStart would mask a duplicate promotion.
+     */
+    @Test
+    void delayedPromotionExecutesExactlyOnceUnderRacingPromoters() throws Exception {
+        String queue = queue("promote-once");
+        AtomicInteger executions = new AtomicInteger();
+        var flaky = TaskType.of("tck.promote-flaky", String.class, String.class, (in, ctx) -> {
+            if (executions.incrementAndGet() == 1) throw new RetryableTaskException("again");
+            return "ok:" + in;
+        }).withRetry(RetryPolicy.fixed(3, Duration.ofMillis(150)));
+        // Two engines on the same queue => two promotion loops race every ~50ms.
+        var engine1 = tracked(queue, HandlerRegistry.of(flaky), 2);
+        var engine2 = tracked(queue, HandlerRegistry.of(flaky), 2);
+        engine1.start();
+        engine2.start();
+        var fork = engine1.fork(ForkOptions.defaults("tck-promote-once"));
+        var ref = fork.submit(flaky, "x");
+        fork.seal();
+        var joined = fork.join(Duration.ofSeconds(30)).requireAllSucceeded();
+        assertEquals(List.of("ok:x"), joined.results().stream().map(r -> r.value()).toList());
+        assertEquals(2, executions.get(), "exactly one failed attempt + one successful retry");
+        Thread.sleep(1000); // grace: a duplicate promotion would redeliver within this window
+        assertEquals(2, executions.get(), "no extra execution from a duplicate promotion");
+        String base = "iw2:{" + queue + "}";
+        try (Jedis jedis = new Jedis(REDIS.getHost(), REDIS.getMappedPort(6379))) {
+            long taskEntries = 0, retryEntries = 0;
+            for (var e : jedis.xrange(base + ":stream:normal",
+                    StreamEntryID.MINIMUM_ID, StreamEntryID.MAXIMUM_ID, 1000)) {
+                Map<String, String> f = e.getFields();
+                if (ref.taskId().value().equals(f.get("taskId"))) {
+                    taskEntries++;
+                    if ("1".equals(f.get("attempt"))) retryEntries++;
+                }
+            }
+            assertEquals(2, taskEntries, "one initial entry + exactly one promoted entry");
+            assertEquals(1, retryEntries, "promotion must XADD the retry envelope exactly once");
+            assertEquals(0, jedis.zcard(base + ":delayed"), "delayed ZSET drained");
+            assertEquals(0, jedis.hlen(base + ":delayed:data"), "delayed HASH drained");
+        }
     }
 }
