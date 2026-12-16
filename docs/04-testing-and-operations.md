@@ -15,7 +15,7 @@ Four layers, becoming slower further down:
 
 ### 1.1 Contract tests (TCK)
 
-`task-engine-conformance` provides the abstract base class `AbstractEngineConformanceTest`; backends only need to create a `TaskEngine`. Both local and redis must pass. **Landed**: 12 scenarios (submit/join order, retry, DLQ readback, cancel-before-start, seal, unknown type, maxTasks, priority claim, deadline, idempotency, call, outbox cross-engine delivery) run against local and Redis, plus chaos cases (mid-task abort redelivery; queued work surviving Redis restart). The wider list below remains the target coverage.
+`task-engine-conformance` provides the abstract base class `AbstractEngineConformanceTest`; backends only need to create a `TaskEngine`. Both local and redis must pass. **Landed**: 26 abstract scenarios run on both backends (the list below minus the deferred/blocked items), plus backend-specific cases (Redis: two-node fencing, poison payload, retention expiry, CLIENT-PAUSE partition, promotion exactly-once; local: oversized payload/result, 20k-fork), chaos cases (mid-task abort redelivery, AOF restart, online Redis restart, outbox redelivery faults) and dual-backend chain/outbox tests. Coverage status lives in `conformance/conformance-tests.md`.
 
 Must cover:
 
@@ -152,8 +152,9 @@ worker.lease.reclaimed          counter   {queue}
 
 ### 3.4 Dead-letter handling
 
-- v2.0 is **read-only** (user decision): `DeadLetterSource` provides peek-style list/detail/per-error-code statistics, and the first version of the admin module's CLI commands also only do viewing;
-  - Replay (semantics decided: replay as a **new task in a new fork**, attempt reset to zero, deadline recomputed, idempotency key derived from the original taskId; implementation in the next version) and discard (with reason recorded) write operations come in the next version.
+- `DeadLetterSource` provides peek-style list/detail/per-error-code statistics;
+- Replay and discard are **implemented at the `TaskEngine` facade** (`2a8e78d`): replay creates a **new task in a new fork** (attempt reset to zero, deadline recomputed over the original window, idempotency key `dlq-replay:<taskId>`), discard records the reason for audit;
+- The admin Actuator endpoint stays **read-only by design** (mutations over HTTP need an auth/audit decision, tracked separately).
 - A dead letter contains the original envelope, attempts, error code/class name/message, and time.
 
 ### 3.5 Security

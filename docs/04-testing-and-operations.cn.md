@@ -16,7 +16,7 @@
 ### 1.1 契约测试（TCK）
 
 `task-engine-conformance` 提供抽象基类 `AbstractEngineConformanceTest`，后端只负责创建
-`TaskEngine`。local 与 redis 都必须通过。**已落地**：12 个场景（submit/join 顺序、重试、DLQ 读取、启动前取消、密封、未知类型、maxTasks、优先级 claim、deadline、幂等、call、outbox 跨引擎投递）在 local 与 Redis 双跑，外加混沌两例（在飞任务 abort 后重投递、Redis 重启后队列存活）。下方更宽清单仍为目标覆盖。
+`TaskEngine`。local 与 redis 都必须通过。**已落地**：26 个抽象场景在双后端运行（下方清单减去延期/阻塞项），另有分后端用例（Redis：双节点 fencing、毒丸 payload、retention 到期、CLIENT PAUSE 分区、提升恰一次；local：超大 payload/result、20k fork）、混沌用例（执行中中止重投、AOF 重启、在线 Redis 重启、outbox 重投故障）与双后端链/outbox 测试。覆盖状态见 `conformance/conformance-tests.md`。
 
 必须覆盖：
 
@@ -153,8 +153,9 @@ worker.lease.reclaimed          counter   {queue}
 
 ### 3.4 死信处理
 
-- v2.0 **只读**（用户定）：`DeadLetterSource` 提供 peek 式列表/详情/按类型错误码统计，admin 模块首版的 CLI 命令也只做查看类；
-  - 重放（语义已定：重放为**新 fork 的新任务**、attempt 清零、deadline 重算、幂等键由原 taskId 派生，实现留下一版）与丢弃（含原因留痕）下一版再加写操作。
+- `DeadLetterSource` 提供 peek 式列表/详情/按类型错误码统计；
+- 重放与丢弃已在 **`TaskEngine` facade 实现**（`2a8e78d`）：重放为**新 fork 的新任务**（attempt 清零、deadline 按原窗口重算、幂等键 `dlq-replay:<taskId>`），丢弃记录原因留痕；
+- admin Actuator 端点**刻意保持只读**（HTTP 写操作需先定鉴权/审计，另行跟踪）。
 - 死信包含原始 envelope、attempts、错误码/类名/消息、时间。
 
 ### 3.5 安全
