@@ -15,7 +15,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK (Testconta
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # cross-backend feature matrix (IT-01..IT-06)
 ```
 
-Totals (2026-12): **292 test methods declared under `src/test`**, plus **26 abstract
+Totals (2026-12): **294 test methods declared under `src/test`**, plus **26 abstract
 TCK scenarios** in `AbstractEngineConformanceTest` executed on both backends
 (local + redis), plus 5 parameterized feature-matrix scenarios ×2 backends.
 
@@ -116,7 +116,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 
 | # | Point | Status |
 |---|---|---|
-| R1 | RoutedEngine: rule hit, fallback, explain-without-submit, decision persisted (Redis ledger), duplicate ruleId, predicate exception aborts submit | ✅ IT-06 + `RoutedEngineTest` (core & task-local) |
+| R1 | RoutedEngine: rule hit, fallback, explain-without-submit, decision persisted (Redis ledger), duplicate ruleId, predicate exception aborts submit, routed fork (per-submit routing, seal/cancel fan-out, global maxTasks, merged join across backends) | ✅ IT-06 + `RoutedEngineTest` (core & task-local) + `RoutedIntegrationTest#routedForkMerges…` (local+Redis) |
 | R2 | Worker spawn modes: EAGER pre-pull, LAZY PERMANENT reuse, LAZY ONESHOT per-task exit, explicit `requestWorker` bootstrap | ✅ `WorkerPullBehaviorTest` |
 | R3 | Spring Boot autoconfiguration assembles manager/engine and executes calls | ✅ `TaskEngineAutoConfigurationTest` |
 | R4 | Actuator health/metrics (submitted/completed/retried/DLQ counters & gauges) | ✅ `ActuatorObservabilityTest`, `TaskEnginePropertiesAndMetricsTest` |
@@ -161,7 +161,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 28 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 5 (two-node fencing, poison, retention, CLIENT-PAUSE partition, promotion exactly-once) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
+| conformance (declared 30 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 5 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 5 (two-node fencing, poison, retention, CLIENT-PAUSE partition, promotion exactly-once) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
 | monitor-local (2) | `InMemoryMonitorTest` 2 |
 | monitor-jdbc (1) | `JdbcMonitorTest` 1 (H2) |
 | demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |

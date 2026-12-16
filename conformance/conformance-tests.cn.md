@@ -11,7 +11,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcont
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-总计（2026-12）：**`src/test` 下声明 292 个测试方法**，另有 **26 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
+总计（2026-12）：**`src/test` 下声明 294 个测试方法**，另有 **26 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
 ## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
@@ -110,7 +110,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 
 | # | 点 | 状态 |
 |---|---|---|
-| R1 | RoutedEngine：规则命中、fallback、explain 不提交、决策落账（Redis）、重复 ruleId 拒绝、谓词异常中断提交 | ✅ IT-06 + core/task-local `RoutedEngineTest` |
+| R1 | RoutedEngine：规则命中、fallback、explain 不提交、决策落账（Redis）、重复 ruleId 拒绝、谓词异常中断提交、RoutedFork（逐个路由、seal/cancel 扇出、全局 maxTasks、跨后端合并 join） | ✅ IT-06 + core/task-local `RoutedEngineTest` + `RoutedIntegrationTest#routedForkMerges…`（local+Redis） |
 | R2 | worker 拉起模式：EAGER 预拉、LAZY PERMANENT 复用、LAZY ONESHOT 一任务一槽退出、显式 `requestWorker` | ✅ `WorkerPullBehaviorTest` |
 | R3 | Spring Boot 自动装配出 manager/engine 且 call 通 | ✅ `TaskEngineAutoConfigurationTest` |
 | R4 | Actuator 健康/指标（提交/完成/重试/DLQ 计数与 gauge） | ✅ `ActuatorObservabilityTest`、`TaskEnginePropertiesAndMetricsTest` |
@@ -155,7 +155,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 28 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 5 (two-node fencing, poison, retention, CLIENT-PAUSE partition, promotion exactly-once) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
+| conformance (declared 30 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 5 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 5 (two-node fencing, poison, retention, CLIENT-PAUSE partition, promotion exactly-once) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
 | monitor-local (2) | `InMemoryMonitorTest` 2 |
 | monitor-jdbc (1) | `JdbcMonitorTest` 1 (H2) |
 | demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
