@@ -161,7 +161,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 27 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 1 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest`/`WorkerReconcileIntegrationTest` (in-progress additions by parallel work) |
+| conformance (declared 27 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
 | demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
 | pipeline (1) | `PackageSmokeTest` 1 |
 
