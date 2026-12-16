@@ -90,7 +90,12 @@ final class Worker {
 
     private boolean shouldContinue() {
         return switch (kind) {
-            case PERMANENT -> !supervisor.isRetiring() && !supervisor.isStopping();
+            // A per-slot GRACEFUL stop (scale-down) must let the in-flight
+            // delivery finish: exiting at the loop boundary, never by
+            // interrupting Redis I/O mid-command (that strands the delivery
+            // in the PEL until the visibility timeout).
+            case PERMANENT -> !supervisor.isRetiring() && !supervisor.isStopping()
+                    && !supervisor.isStoppingConsumer(consumerId);
             case ONESHOT -> false;
         };
     }

@@ -59,4 +59,38 @@ class LocalWorkerBackendOpsTest {
     }
 
     private static long DurationSeconds(int s) { return Duration.ofSeconds(s).toNanos(); }
+
+    @Test
+    void gracefulStopDoesNotInterruptInFlightWorkButAbortDoes() throws Exception {
+        var ops = new LocalWorkerBackendOps();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        var interruptedDuringWork = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var h = ops.spawn(spec("k3"), () -> {
+            started.countDown();
+            try { finish.await(10, TimeUnit.SECONDS); } // in-flight "work"
+            catch (InterruptedException e) { interruptedDuringWork.set(true); Thread.currentThread().interrupt(); }
+        });
+        assertTrue(started.await(5, TimeUnit.SECONDS));
+        ops.stop(h, StopMode.GRACEFUL);
+        finish.countDown(); // work completes on its own
+        long deadline = System.nanoTime() + DurationSeconds(5);
+        while (!ops.list(new WorkerQuery("q1", null)).isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(ops.list(new WorkerQuery("q1", null)).isEmpty(), "graceful stop must let the worker exit");
+        org.junit.jupiter.api.Assertions.assertFalse(interruptedDuringWork.get(),
+                "GRACEFUL must not interrupt in-flight work (it strands deliveries mid-I/O)");
+
+        CountDownLatch started2 = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        var h2 = ops.spawn(spec("k4"), () -> {
+            started2.countDown();
+            try { Thread.sleep(60_000); } catch (InterruptedException e) { interrupted.countDown(); }
+        });
+        assertTrue(started2.await(5, TimeUnit.SECONDS));
+        ops.stop(h2, StopMode.ABORT);
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS), "ABORT must interrupt immediately");
+        ops.close();
+    }
 }

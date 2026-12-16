@@ -25,14 +25,17 @@ import org.testcontainers.containers.GenericContainer;
 import redis.clients.jedis.HostAndPort;
 
 /**
- * B5 regression gates (docs/13 §9, conformance/14 §7): generous wall-clock
+ * B5 regression gates (docs/13 §9, conformance/conformance-tests.md §7): generous wall-clock
  * bounds at fork sizes where baselined behavior is known, so gross
- * regressions fail CI while normal runner variance does not. Known
- * degradation (2026-12-13 baseline): Redis join at concurrency>=4 is
- * ~30s per 1k tasks vs ~1s at concurrency=1 (claim-scan contention,
- * root cause pending) — the bound below leaves ~3x headroom over that
- * degraded baseline while still catching order-of-magnitude collapse.
- * Tighten these bounds when the contention issue is fixed.
+ * regressions fail CI while normal runner variance does not.
+ *
+ * <p>The former Redis concurrency>=4 join degradation (~30s per 1k tasks)
+ * was root-caused 2026-12-16: supervisor scale-down issued a GRACEFUL stop
+ * that the local worker backend implemented as a thread interrupt, aborting
+ * in-flight Redis I/O and stranding deliveries in the PEL for the 30s
+ * visibility timeout. After the fix (GRACEFUL is cooperative; only ABORT
+ * interrupts) Redis c4/500 measures ~2s. The bounds below keep ~4x headroom
+ * over the fixed baseline while still catching that 30s regression class.
  */
 class EnginePerfGateTest {
     static { System.setProperty("testcontainers.ryuk.disabled", "true"); }
@@ -86,9 +89,9 @@ class EnginePerfGateTest {
         try {
             long wallMs = runFork(engine, 500);
             System.out.println("perf-gate redis c4 500 wallMs=" + wallMs);
-            assertTrue(wallMs < 90_000,
-                    "redis conc=4 500-task fork took " + wallMs + "ms (>90s bound; "
-                            + "2026-12 baseline degraded ~15s at this size, 3x headroom)");
+            assertTrue(wallMs < 8_000,
+                    "redis conc=4 500-task fork took " + wallMs + "ms (>8s bound; "
+                            + "2026-12-16 fixed baseline ~2s, 4x headroom)");
         } finally {
             engine.close();
         }
@@ -102,8 +105,8 @@ class EnginePerfGateTest {
         try {
             long wallMs = runFork(engine, 10_000);
             System.out.println("perf-gate local c4 10000 wallMs=" + wallMs);
-            assertTrue(wallMs < 30_000,
-                    "local 10k fork took " + wallMs + "ms (>30s bound; 2026-12 baseline ~1.8s)");
+            assertTrue(wallMs < 12_000,
+                    "local 10k fork took " + wallMs + "ms (>12s bound; 2026-12 baseline ~1.8-3.9s)");
         } finally {
             engine.close();
         }

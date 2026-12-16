@@ -126,9 +126,41 @@ local = in-process backend, redis = `redis:7-alpine` on loopback, WAIT 0):
 
 Observations: local submit contends on the fork lock (rate falls as
 concurrency rises at 10k); Redis submit is one Lua apply per task
-(~500/s, no bulk pipelining yet); Redis join degrades sharply at
-concurrency >= 4 (~30 s at 1k — claim/reclaim contention under multiple
-competing workers, under investigation; single-worker join is healthy).
+(~500/s, no bulk pipelining yet).
+
+**Re-measured 2026-12-16 (after the graceful-stop fix; GB10, same harness):**
+
+| backend | concurrency | fork size | submit | join | e2e rate |
+|---|---|---|---|---|---|
+| redis | 1 | 1k | 4,514 ms | 51 ms | 219/s |
+| redis | 1 | 10k | 31,443 ms | 153 ms | 316/s |
+| redis | 4 | 1k | 2,242 ms | 7 ms | 445/s |
+| redis | 4 | 10k | 24,905 ms | 102 ms | 400/s |
+| redis | 16 | 10k | 29,147 ms | 60 ms | 342/s |
+
+**Root cause of the former concurrency>=4 join degradation (~30 s at 1k)**: the
+supervisor's scale-down path issued a GRACEFUL stop, which the local worker
+backend implemented as `Thread.interrupt()`. The interrupt landed inside
+in-flight Redis socket I/O, crashed the worker mid-delivery, and stranded that
+delivery in the PEL until the 30 s visibility timeout reclaimed it. Evidence:
+`INFO commandstats` showed ~74 empty `XREADGROUP`/`XAUTOCLAIM` per task at c4
+vs ~2 at c1, and a fork timeline showed ~297/300 tasks done in 3 ms with the
+last few pending for exactly 30 s. Fix: GRACEFUL stop is now cooperative (the
+supervisor marks the slot stopping; the worker exits at the next loop boundary
+after finishing the current delivery); only ABORT interrupts. Gates in
+`EnginePerfGateTest` are tightened to the new baseline (~4x headroom).
+
+**B4 (2026-12-16)**: payload size vs throughput at c4/500: 16 B → 397/s,
+1 KB → 453/s, 64 KB → 297/s (large payloads cost ~30% at 64 KB, codec + Redis
+bytes). Join wake-up latency is poll-bound: join polls
+(`joinPollInterval`, default 200 ms) and does not use the ledger-level
+`SignalBus` subscription, so average join latency measured 23 ms at a 5 ms
+poll and 52 ms at a 50 ms poll. Wiring pub/sub into join is a candidate
+improvement, not implemented.
+
+**B2**: the 100k-fork case stays benchmark-only (manual `EngineBenchmark`);
+CI keeps the 20k-fork completion test (`LocalConformanceTest`, ~13 s). 100k is
+too slow/heavy per CI run to gate on.
 
 Open: load-test verification conclusions for the guard scheme; plan merging for bulk submit;
 streaming `ResultSink` (large-fork results not fully loaded into memory); the JDBC large-fork count hotspot shard

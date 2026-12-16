@@ -114,6 +114,11 @@ final class WorkerSupervisor {
         }
     }
 
+    /** True once a GRACEFUL stop was requested for this consumer (see Worker.shouldContinue). */
+    boolean isStoppingConsumer(String consumerId) {
+        return stoppingConsumers.contains(consumerId);
+    }
+
     void stopOneSlot(Slot slot, StopMode mode) {
         try {
             workerOps.stop(slot.handle(), mode);

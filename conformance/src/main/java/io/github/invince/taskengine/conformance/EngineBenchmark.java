@@ -33,7 +33,7 @@ public final class EngineBenchmark {
     private static final TaskType<Integer, Integer> DOUBLE =
             TaskType.of("bench.double", Integer.class, Integer.class, (n, ctx) -> n * 2);
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         String backend = args.length > 0 ? args[0] : "local";
         String host = args.length > 1 ? args[1] : "127.0.0.1";
         int port = args.length > 2 ? Integer.parseInt(args[2]) : 6379;
@@ -41,6 +41,13 @@ public final class EngineBenchmark {
             for (int size : List.of(1_000, 10_000)) {
                 runOnce(backend, host, port, concurrency, size);
             }
+        }
+        // B4: payload size vs throughput, and join wake-up latency vs poll.
+        for (int payloadBytes : List.of(16, 1_024, 65_536)) {
+            runPayload(backend, host, port, 4, 500, payloadBytes);
+        }
+        for (long pollMs : List.of(5L, 50L)) {
+            runJoinWakeup(backend, host, port, pollMs);
         }
     }
 
@@ -84,6 +91,97 @@ public final class EngineBenchmark {
                     1000.0 * size / Math.max(1, submitMs),
                     1000.0 * size / Math.max(1, totalMs),
                     joined.results().size());
+        } finally {
+            if (pool != null) pool.close();
+        }
+    }
+
+    /** B4: throughput vs payload size at fixed concurrency/size. */
+    private static void runPayload(String backend, String host, int port,
+                                   int concurrency, int size, int payloadBytes) {
+        String filler = "x".repeat(payloadBytes);
+        TaskType<String, Integer> lengthen = TaskType.of("bench.len", String.class, Integer.class,
+                (s, ctx) -> s.length());
+        var config = EngineConfig.builder()
+                .queue("bench-payload-" + payloadBytes)
+                .role(Role.FULL).spawnMode(SpawnMode.LAZY).concurrency(concurrency)
+                .claimTimeout(Duration.ofMillis(100))
+                .visibilityTimeout(Duration.ofSeconds(30))
+                .joinPollInterval(Duration.ofMillis(5))
+                .build();
+        TaskEngine engine;
+        JedisPool pool = null;
+        if ("redis".equals(backend)) {
+            pool = new JedisPool(host, port);
+            var codec = JacksonCodec.cbor();
+            Map<String, Class<?>> types = Map.of("bench.len", String.class);
+            var ops = new RedisTaskBackendOps(pool, codec, types, Map.of("bench.len", Integer.class),
+                    RedisBackendConfig.builder(config.queue()).waitReplicas(0).build());
+            engine = TaskEngines.of(new StandardEngineBackendFactory().of(ops, new LocalWorkerBackendOps()),
+                    config, HandlerRegistry.of(lengthen), codec);
+        } else {
+            engine = LocalTaskEngines.local(config, HandlerRegistry.of(lengthen));
+        }
+        try (engine) {
+            engine.start();
+            var fork = engine.fork(ForkOptions.builder().name("bench-payload").maxTasks(size + 10).build());
+            long t0 = System.nanoTime();
+            for (int i = 0; i < size; i++) fork.submit(lengthen, filler);
+            fork.seal();
+            var joined = fork.join(Duration.ofMinutes(5)).requireAllSucceeded();
+            long totalMs = Duration.ofNanos(System.nanoTime() - t0).toMillis();
+            System.out.printf("B4 payloadBytes=%d concurrency=%d size=%d totalMs=%d rate=%.0f/s results=%d%n",
+                    payloadBytes, concurrency, size, totalMs,
+                    1000.0 * size / Math.max(1, totalMs), joined.results().size());
+        } finally {
+            if (pool != null) pool.close();
+        }
+    }
+
+    /**
+     * B4: join wake-up latency when the fork is already settled. Measures the
+     * cost the poll interval imposes on consumers: join polls
+     * ({@code joinPollInterval}); the ledger-level {@code SignalBus}
+     * subscription is not wired into join, so pub/sub cannot be compared yet.
+     */
+    private static void runJoinWakeup(String backend, String host, int port, long pollMs) {
+        var config = EngineConfig.builder()
+                .queue("bench-wakeup-" + pollMs)
+                .role(Role.FULL).spawnMode(SpawnMode.LAZY).concurrency(4)
+                .claimTimeout(Duration.ofMillis(100))
+                .visibilityTimeout(Duration.ofSeconds(30))
+                .joinPollInterval(Duration.ofMillis(pollMs))
+                .build();
+        TaskEngine engine;
+        JedisPool pool = null;
+        if ("redis".equals(backend)) {
+            pool = new JedisPool(host, port);
+            var codec = JacksonCodec.cbor();
+            Map<String, Class<?>> types = Map.of("bench.double", Integer.class);
+            var ops = new RedisTaskBackendOps(pool, codec, types, types,
+                    RedisBackendConfig.builder(config.queue()).waitReplicas(0).build());
+            engine = TaskEngines.of(new StandardEngineBackendFactory().of(ops, new LocalWorkerBackendOps()),
+                    config, HandlerRegistry.of(DOUBLE), codec);
+        } else {
+            engine = LocalTaskEngines.local(config, HandlerRegistry.of(DOUBLE));
+        }
+        try (engine) {
+            engine.start();
+            long sum = 0;
+            int n = 15;
+            for (int i = 0; i < n; i++) {
+                var fork = engine.fork(ForkOptions.builder().name("bench-wakeup-" + i).maxTasks(5).build());
+                fork.submit(DOUBLE, 1);
+                fork.seal();
+                long joinStart = System.nanoTime();
+                fork.join(Duration.ofMinutes(1)).requireAllSucceeded();
+                long joinEnd = System.nanoTime();
+                // The task is trivial, so the join latency is dominated by the
+                // poll granularity: how long after completion the join notices.
+                sum += Duration.ofNanos(joinEnd - joinStart).toMillis();
+            }
+            System.out.printf("B4 joinWakeup pollMs=%d avgJoinLatencyMs=%.1f (1-task fork, poll-dominated)%n",
+                    pollMs, sum / (double) n);
         } finally {
             if (pool != null) pool.close();
         }

@@ -125,8 +125,32 @@ local = 进程内后端，redis = 同机环回 `redis:7-alpine`，WAIT 0）：
 | redis | 16 | 10k | 20,078 ms | 29,901 ms | 200/s |
 
 观察：local 的 submit 在 fork 锁上竞争（10k 规模下并发越高速率越低）；Redis submit 为每任务一次 Lua apply
-（约 500/s，尚未做 bulk pipeline）；Redis join 在并发 ≥4 时急剧劣化（1k 约 30s——多 worker 竞争下 claim/reclaim
-扫描争抢，待定位；单 worker 时 join 健康）。
+（约 500/s，尚未做 bulk pipeline）。
+
+**2026-12-16 重测（graceful-stop 修复后；GB10，同一 harness）：**
+
+| backend | 并发 | fork 规模 | submit | join | e2e 速率 |
+|---|---|---|---|---|---|
+| redis | 1 | 1k | 4,514 ms | 51 ms | 219/s |
+| redis | 1 | 10k | 31,443 ms | 153 ms | 316/s |
+| redis | 4 | 1k | 2,242 ms | 7 ms | 445/s |
+| redis | 4 | 10k | 24,905 ms | 102 ms | 400/s |
+| redis | 16 | 10k | 29,147 ms | 60 ms | 342/s |
+
+**原先并发 ≥4 时 join 劣化（1k 约 30s）的根因**：supervisor 缩容走 GRACEFUL stop，而本地 worker backend
+把它实现成 `Thread.interrupt()`。中断落在在途 Redis socket I/O 上，worker 中途崩溃，该投递滞留 PEL 直到
+30s visibility timeout 才被回收。证据：`INFO commandstats` 显示 c4 时每任务约 74 次空转
+`XREADGROUP`/`XAUTOCLAIM`（c1 约 2 次），fork 时间线显示约 297/300 在 3ms 内完成、最后几个恰好 pending 30s。
+修复：GRACEFUL 改为协作式（supervisor 标记槽位停止，worker 完成当前投递后在循环边界退出）；仅 ABORT 中断。
+`EnginePerfGateTest` 门槛已按新基线收紧（约 4x 余量）。
+
+**B4（2026-12-16）**：c4/500 下 payload 大小 vs 吞吐：16 B → 397/s、1 KB → 453/s、64 KB → 297/s
+（64 KB 约降 30%，来自 codec + Redis 字节数）。join 唤醒延迟受轮询粒度约束：join 只轮询
+（`joinPollInterval`，默认 200ms），未使用 ledger 级 `SignalBus` 订阅，故实测平均 join 延迟 5ms 轮询时 23ms、
+50ms 轮询时 52ms。把 pub/sub 接入 join 是候选改进，尚未实现。
+
+**B2**：100k fork 仅保留 benchmark 记录（手动 `EngineBenchmark`）；CI 保留 20k fork 完成测试
+（`LocalConformanceTest`，约 13s）。100k 每次 CI 跑太慢太重，不作门槛。
 
 待决：guard 方案的压测验证结论；bulk submit 的 plan 合并；
 流式 `ResultSink`（大 fork 结果不全量进内存）；JDBC 大 fork 计数热点 shard

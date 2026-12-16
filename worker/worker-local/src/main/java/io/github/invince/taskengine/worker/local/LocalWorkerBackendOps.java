@@ -54,7 +54,12 @@ public final class LocalWorkerBackendOps implements WorkerBackendOps {
     @Override
     public void stop(WorkerHandle handle, StopMode mode) {
         Entry e = byId.get(handle.id());
-        if (e != null) e.thread().interrupt();
+        if (e == null) return;
+        // GRACEFUL must not interrupt: an interrupt lands inside in-flight Redis
+        // I/O and aborts the delivery (left unacked in the PEL until reclaim).
+        // The supervisor marks the slot stopping, and the worker loop exits at
+        // its next boundary after finishing the current delivery.
+        if (mode == StopMode.ABORT) e.thread().interrupt();
     }
 
     @Override
