@@ -114,10 +114,10 @@ worker.lease.reclaimed          counter   {queue}
 ### 2.3 日志与追踪
 
 - worker 日志 MDC：`queue`、`taskId`、`forkId`、`type`、`attempt`。
-- envelope 携带 W3C `traceparent`；worker 创建对应 span（OpenTelemetry 适配器可选）。
+- envelope 携带 W3C `traceparent`（由 `TaskOptions.traceparent` 设置，通常取自 producer 当前上下文）；worker 创建对应 span。OpenTelemetry 适配已在 starter 提供（可选 `opentelemetry-api` 依赖）：存在 `OpenTelemetry` bean 时，`OpenTelemetryLifecycle` 每个 attempt 起一个 `task.execute` consumer span，父上下文取自 envelope 的 `traceparent`。
 - 不打印 payload/result 原文；需要排查时打印长度、类型、hash。
 
-> **Admin 端点**：`task-engine-admin` 模块注册一个只读 Actuator 端点（`taskengine`）：`GET /actuator/taskengine` 列引擎视图、`/actuator/taskengine/engine/{name}` 单引擎、`/actuator/taskengine/deadLetters/{name}?limit=` 死信、`/actuator/taskengine/fork/{name}/{forkId}` fork 快照+结果。该端点无写操作；暴露遵循标准 actuator 管理配置（`management.endpoints.web.exposure.include=taskengine`，需要 web 应用）。
+> **Admin 端点**：`task-engine-admin` 模块注册一个只读 Actuator 端点（`taskengine`）：`GET /actuator/taskengine` 列引擎视图、`/actuator/taskengine/engine/{name}` 单引擎、`/actuator/taskengine/deadLetters/{name}?limit=` 死信、`/actuator/taskengine/fork/{name}/{forkId}` fork 快照+结果。默认该端点无写操作；`taskengine.admin.mutations-enabled=true` 时另有 opt-in 端点 `taskengineMutations` 暴露 DLQ 重放/丢弃（审计写入 `taskengine.admin.audit` logger，自身不带用户身份）。暴露遵循标准 actuator 管理配置（`management.endpoints.web.exposure.include=taskengine`，需要 web 应用）。
 
 ## 3. 运维手册要点
 

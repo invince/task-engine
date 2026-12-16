@@ -571,6 +571,7 @@ public final class EngineImpl implements TaskEngine {
             deadline = Instant.now().plus(type.defaultTimeout());
         }
         return new Envelope(taskId, fork.id(), type.id(), 0, 1, payload, policy,
-                options.idempotencyKey(), options.priority(), deadline, options.tags(), Instant.now(), null, route);
+                options.idempotencyKey(), options.priority(), deadline, options.tags(), Instant.now(),
+                options.traceparent(), route);
     }
 }

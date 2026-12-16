@@ -43,6 +43,8 @@ final class TaskContextImpl implements TaskContext {
     @Override public TaskId taskId() { return delivery.envelope().taskId(); }
     @Override public ForkId forkId() { return delivery.envelope().forkId(); }
     @Override public String typeId() { return delivery.envelope().typeId(); }
+    @Override public String traceparent() { return delivery.envelope().traceparent(); }
+
     @Override public int attempt() { return attempt; }
     @Override public Instant submittedAt() { return delivery.envelope().submittedAt(); }
     @Override public Instant startedAt() { return startedAt; }

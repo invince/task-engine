@@ -42,6 +42,7 @@
         <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
         <testcontainers.version>2.0.5</testcontainers.version>
         <lombok.version>1.18.48</lombok.version>
+        <opentelemetry.version>1.69.0</opentelemetry.version>
         <h2.version>2.3.232</h2.version>
     </properties>
 
@@ -133,8 +134,13 @@
                 <artifactId>junit-jupiter</artifactId>
                 <version>${junit.version}</version>
             </dependency>
-        </dependencies>
-    </dependencyManagement>
+                    <dependency>
+                <groupId>io.opentelemetry</groupId>
+                <artifactId>opentelemetry-api</artifactId>
+                <version>${opentelemetry.version}</version>
+            </dependency>
+</dependencies>
+</dependencyManagement>
 
     <build>
         <pluginManagement>

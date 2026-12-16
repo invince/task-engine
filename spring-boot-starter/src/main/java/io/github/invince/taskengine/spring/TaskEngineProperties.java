@@ -16,6 +16,7 @@ public class TaskEngineProperties {
     private Map<String, Engine> engines = new LinkedHashMap<>();
     private Manager manager = new Manager();
     private Redis redis = new Redis();
+    private K8s k8s = new K8s();
 
     @Getter
     @Setter
@@ -38,6 +39,23 @@ public class TaskEngineProperties {
         private String password;
         private long waitReplicas = 1;
         private long waitTimeoutMs = 1000;
+    }
+
+    /** Kubernetes worker backend settings (used when an engine sets worker: k8s). */
+    @Getter
+    @Setter
+    public static class K8s {
+        private String namespace = "default";
+        /** Worker pod image (required for worker: k8s). */
+        private String image;
+        private List<String> command = List.of();
+        private Map<String, String> env = new LinkedHashMap<>();
+        private String templateConfigMap;
+        private String templateKey = "pod-template.yaml";
+        private String templateYaml;
+        private long ttlSecondsAfterFinished = 3600;
+        private long terminationGracePeriodSeconds = 60;
+        private int permanentBackoffLimit = 6;
     }
 
     @Getter

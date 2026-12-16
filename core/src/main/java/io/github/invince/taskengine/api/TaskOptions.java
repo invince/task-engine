@@ -5,14 +5,16 @@ import java.time.Instant;
 import java.util.Map;
 import lombok.Builder;
 
-/** Per-submission options. Nullable fields fall back per the resolution chains in the docs. */
+/** Per-submission options. Nullable fields fall back per the resolution chains in the docs.
+ *  {@code traceparent} is an optional W3C trace context propagated with the envelope. */
 @Builder
 public record TaskOptions(
         String idempotencyKey,
         RetryPolicy retryPolicy,
         Priority priority,
         Instant deadline,
-        Map<String, String> tags) {
+        Map<String, String> tags,
+        String traceparent) {
 
     public TaskOptions {
         priority = priority == null ? Priority.NORMAL : priority;

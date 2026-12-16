@@ -113,10 +113,10 @@ worker.lease.reclaimed          counter   {queue}
 ### 2.3 Logging and tracing
 
 - Worker log MDC: `queue`, `taskId`, `forkId`, `type`, `attempt`.
-- The envelope carries the W3C `traceparent`; the worker creates the corresponding span (the OpenTelemetry adapter is optional).
+- The envelope carries the W3C `traceparent` (set it via `TaskOptions.traceparent`, e.g. from your producer's current context); the worker creates the corresponding span. The OpenTelemetry adapter is provided in the starter (optional `opentelemetry-api` dependency): `OpenTelemetryLifecycle` starts one `task.execute` consumer span per attempt, parented from the envelope `traceparent`, when an `OpenTelemetry` bean is present.
 - Do not print payload/result verbatim; when troubleshooting, print length, type, and hash instead.
 
-> **Admin endpoint**: the `task-engine-admin` module registers a read-only Actuator endpoint (`taskengine`): `GET /actuator/taskengine` lists engine views, `/actuator/taskengine/engine/{name}` one engine, `/actuator/taskengine/deadLetters/{name}?limit=` dead letters, `/actuator/taskengine/fork/{name}/{forkId}` fork snapshot + results. No mutating operations exist there; exposure follows standard actuator management configuration (`management.endpoints.web.exposure.include=taskengine`, web app required).
+> **Admin endpoint**: the `task-engine-admin` module registers a read-only Actuator endpoint (`taskengine`): `GET /actuator/taskengine` lists engine views, `/actuator/taskengine/engine/{name}` one engine, `/actuator/taskengine/deadLetters/{name}?limit=` dead letters, `/actuator/taskengine/fork/{name}/{forkId}` fork snapshot + results. By default no mutating operations exist there; with `taskengine.admin.mutations-enabled=true` a separate opt-in endpoint `taskengineMutations` exposes DLQ replay/discard (audited on the `taskengine.admin.audit` logger, no user identity of its own) — exposure follows standard actuator management configuration (`management.endpoints.web.exposure.include=taskengine`, web app required).
 
 ## 3. Operations runbook essentials
 

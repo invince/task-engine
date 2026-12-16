@@ -18,6 +18,11 @@ public interface TaskContext {
     /** 1-based execution attempt for this task. */
     int attempt();
 
+    /** W3C trace context of the submission, when the producer set one (else null). */
+    default String traceparent() {
+        return null;
+    }
+
     Instant submittedAt();
 
     Instant startedAt();
