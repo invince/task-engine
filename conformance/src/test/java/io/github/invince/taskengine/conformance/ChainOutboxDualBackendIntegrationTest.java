@@ -168,7 +168,7 @@ class ChainOutboxDualBackendIntegrationTest {
     }
 
     /** Delegating wrapper that fails the first markOutboxSent call. */
-    static final class FailOnceMarkOps implements TaskBackendOps {
+    static class FailOnceMarkOps implements TaskBackendOps {
         private final TaskBackendOps delegate;
         private final AtomicBoolean armed = new AtomicBoolean(true);
 
@@ -253,6 +253,189 @@ class ChainOutboxDualBackendIntegrationTest {
                             + notifyExecutions.get() + ")");
         } finally {
             orderEngine.close();
+            notifyEngine.close();
+        }
+    }
+
+    /** Barrier wrapper: the first two armed pollOutbox calls rendezvous, so two relays read the same pending snapshot. */
+    static final class BarrierPollOps extends FailOnceMarkOps {
+        final java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicInteger polls = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.CyclicBarrier barrier = new java.util.concurrent.CyclicBarrier(2);
+
+        BarrierPollOps(TaskBackendOps delegate) { super(delegate); }
+
+        @Override public java.util.List<io.github.invince.taskengine.model.OutboxEntry> pollOutbox(int limit) {
+            var result = super.pollOutbox(limit);
+            if (armed.get() && polls.incrementAndGet() <= 2) {
+                try { barrier.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (Exception ignored) {}
+                if (polls.get() >= 2) armed.set(false);
+            }
+            return result;
+        }
+    }
+
+    private TaskType<String, String> idempotentNotify(List<String> received,
+                                                      java.util.concurrent.atomic.AtomicInteger executions) {
+        java.util.Set<String> seen = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        return TaskType.of("dual.notify", String.class, String.class, (in, ctx) -> {
+            executions.incrementAndGet();
+            if (seen.add(ctx.tags().getOrDefault("outbox.entryId", "?"))) received.add(in);
+            return "noted:" + in;
+        });
+    }
+
+    @Test
+    void outboxRedeliveryAfterMarkFailureOnLocalBackend() throws Exception {
+        List<String> notifyReceived = new CopyOnWriteArrayList<>();
+        var executions = new java.util.concurrent.atomic.AtomicInteger();
+        var notify = idempotentNotify(notifyReceived, executions);
+        var order = TaskType.of("dual.order", String.class, String.class, (in, ctx) -> "processed:" + in);
+
+        String notifyQueue = uniq("local-mark-notify");
+        String orderQueue = uniq("local-mark-order");
+        var notifyEngine = localEngine(config(notifyQueue), HandlerRegistry.of(notify));
+
+        var orderStaged = Stage.decorate(order, NextEdge.main(notifyEngine, notify, r -> "stage2:" + r));
+        var realLocalOps = new io.github.invince.taskengine.task.local.LocalTaskBackendOps(orderQueue, Duration.ofSeconds(5));
+        var failingOps = new FailOnceMarkOps(realLocalOps);
+        var localCodec = new io.github.invince.taskengine.task.local.LocalCodec();
+        var orderEngine = io.github.invince.taskengine.TaskEngines.of(
+                new StandardEngineBackendFactory().of(failingOps, new LocalWorkerBackendOps()),
+                config(orderQueue), HandlerRegistry.of(orderStaged.type()), localCodec);
+        var chain = ChainedEngine.builder()
+                .stage(orderStaged.toStage(orderEngine))
+                .stage(new Stage<>(notifyEngine, notify, List.of()))
+                .build();
+        orderEngine.start();
+        notifyEngine.start();
+        try {
+            chain.dispatch(order, "A1");
+            awaitTrue("notify side effect landed once (local)",
+                    () -> notifyReceived.equals(List.of("stage2:processed:A1")));
+            awaitTrue("local outbox drained after redelivery",
+                    () -> realLocalOps.pollOutbox(10).isEmpty());
+            Thread.sleep(400);
+            assertEquals(List.of("stage2:processed:A1"), List.copyOf(notifyReceived),
+                    "local redelivery must not repeat the downstream side effect (executions="
+                            + executions.get() + ")");
+        } finally {
+            orderEngine.close();
+            notifyEngine.close();
+        }
+    }
+
+    @Test
+    void secondHopMarkFailureRedeliversWithoutDuplicateSideEffect() throws Exception {
+        List<String> auditReceived = new CopyOnWriteArrayList<>();
+        var auditExecutions = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.Set<String> seenEntries = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        var audit = TaskType.of("dual.audit", String.class, String.class, (in, ctx) -> {
+            auditExecutions.incrementAndGet();
+            if (seenEntries.add(ctx.tags().getOrDefault("outbox.entryId", "?"))) auditReceived.add(in);
+            return "audited";
+        });
+        var notify = TaskType.of("dual.notify", String.class, String.class, (in, ctx) -> "noted:" + in);
+        var order = TaskType.of("dual.order", String.class, String.class, (in, ctx) -> "processed:" + in);
+
+        String auditQueue = uniq("redis-hop2-audit");
+        String notifyQueue = uniq("redis-hop2-notify");
+        String orderQueue = uniq("redis-hop2-order");
+        var auditEngine = redisEngine(config(auditQueue), HandlerRegistry.of(audit), null);
+
+        var codec = JacksonCodec.cbor();
+        Map<String, Class<?>> types = Map.of(
+                "dual.order", String.class, "dual.notify", String.class, "dual.audit", String.class);
+        var realNotifyOps = RedisTaskBackendOps.standalone(
+                new HostAndPort(REDIS.getHost(), REDIS.getMappedPort(6379)), codec, types, types,
+                RedisBackendConfig.builder(notifyQueue)
+                        .visibilityTimeout(Duration.ofSeconds(5))
+                        .waitReplicas(0)
+                        .promotionInterval(Duration.ofMillis(50))
+                        .build());
+        var failingNotifyOps = new FailOnceMarkOps(realNotifyOps);
+        var notifyStaged = Stage.decorate(notify, NextEdge.main(auditEngine, audit, r -> r));
+        var notifyEngine = redisEngine(config(notifyQueue), HandlerRegistry.of(notifyStaged.type()), failingNotifyOps);
+
+        var orderStaged = Stage.decorate(order, NextEdge.main(notifyEngine, notify, r -> "stage2:" + r));
+        var orderEngine = redisEngine(config(orderQueue), HandlerRegistry.of(orderStaged.type()), null);
+
+        var chain = ChainedEngine.builder()
+                .stage(orderStaged.toStage(orderEngine))
+                .stage(notifyStaged.toStage(notifyEngine))
+                .stage(new Stage<>(auditEngine, audit, List.of()))
+                .build();
+        orderEngine.start();
+        notifyEngine.start();
+        auditEngine.start();
+        try {
+            chain.dispatch(order, "A1");
+            awaitTrue("audit side effect landed once (second hop)",
+                    () -> auditReceived.equals(List.of("noted:stage2:processed:A1")));
+            awaitTrue("notify outbox drained after second-hop redelivery",
+                    () -> realNotifyOps.pollOutbox(10).isEmpty());
+            Thread.sleep(400);
+            assertEquals(List.of("noted:stage2:processed:A1"), List.copyOf(auditReceived),
+                    "second-hop redelivery must not repeat the audit side effect (executions="
+                            + auditExecutions.get() + ")");
+        } finally {
+            orderEngine.close();
+            notifyEngine.close();
+            auditEngine.close();
+        }
+    }
+
+    @Test
+    void dualRelayConcurrentDeliveryExecutesSideEffectOnce() throws Exception {
+        List<String> notifyReceived = new CopyOnWriteArrayList<>();
+        var executions = new java.util.concurrent.atomic.AtomicInteger();
+        var notify = idempotentNotify(notifyReceived, executions);
+        var order = TaskType.of("dual.order", String.class, String.class, (in, ctx) -> {
+            ctx.outbox().enqueue(notify, "from-order:" + in);
+            return "done";
+        });
+
+        String notifyQueue = uniq("redis-dual-notify");
+        String orderQueue = uniq("redis-dual-order");
+        var notifyEngine = redisEngine(config(notifyQueue), HandlerRegistry.of(notify), null);
+
+        var codec = JacksonCodec.cbor();
+        Map<String, Class<?>> types = Map.of("dual.order", String.class, "dual.notify", String.class);
+        var realOps = RedisTaskBackendOps.standalone(
+                new HostAndPort(REDIS.getHost(), REDIS.getMappedPort(6379)), codec, types, types,
+                RedisBackendConfig.builder(orderQueue)
+                        .visibilityTimeout(Duration.ofSeconds(5))
+                        .waitReplicas(0)
+                        .promotionInterval(Duration.ofMillis(50))
+                        .build());
+        var barrierOps = new BarrierPollOps(realOps);
+        var orderCfg = config(orderQueue);
+        var engine1 = redisEngine(orderCfg, HandlerRegistry.of(order), barrierOps);
+        var engine2 = redisEngine(orderCfg, HandlerRegistry.of(order), barrierOps);
+        engine1.bindOutboxTarget(notifyEngine);
+        engine2.bindOutboxTarget(notifyEngine);
+        engine1.start();
+        engine2.start();
+        notifyEngine.start();
+        try {
+            var fork = engine1.fork(ForkOptions.defaults("dual-relay"));
+            fork.submit(order, "X1");
+            fork.seal();
+            fork.join(Duration.ofSeconds(20)).requireAllSucceeded();
+            // Both relays now poll the same pending entry concurrently.
+            barrierOps.armed.set(true);
+            awaitTrue("notify side effect landed (dual relay)",
+                    () -> notifyReceived.equals(List.of("from-order:X1")));
+            awaitTrue("source outbox drained after dual delivery",
+                    () -> realOps.pollOutbox(10).isEmpty());
+            Thread.sleep(500);
+            assertEquals(List.of("from-order:X1"), List.copyOf(notifyReceived),
+                    "concurrent dual delivery must not repeat the side effect (executions="
+                            + executions.get() + ")");
+        } finally {
+            engine1.close();
+            engine2.close();
             notifyEngine.close();
         }
     }
