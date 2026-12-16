@@ -1,4 +1,4 @@
-# 14 - 集成测试清单（spec → 覆盖）
+# Conformance tests - 集成测试清单（spec → 覆盖）
 
 > 按 spec 文档（`01`–`13`，不含 JDBC 草案 `11`）逐项列出集成层测试点并标注覆盖状态。状态：✅ 已覆盖 · 🟡 部分 · ❌ 未做 · 🚫 阻塞/不在 v2.0。单测仅在附录盘点，本文聚焦集成/契约/混沌点。
 
@@ -11,7 +11,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK（Testcont
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature 矩阵（IT-01..IT-06）
 ```
 
-总计（2026-12）：**`src/test` 下声明 290 个测试方法**，另有 **26 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
+总计（2026-12）：**`src/test` 下声明 292 个测试方法**，另有 **26 个抽象 TCK 场景**在 `AbstractEngineConformanceTest` 中双后端（local+redis）执行，feature 矩阵 5 场景参数化 ×2 后端。
 
 ## 1. 核心契约（TCK）— `docs/04` §1.1、`docs/08` §6、`docs/01` §7
 
@@ -55,7 +55,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | A1 | submit：pending++ 与入队原子（无先可见后计数窗口） | ✅ | C6/C7/C15 |
 | A2 | seal 与 submit 互斥；空 fork 直接 DONE | ✅ | C6 |
 | A3/A4 | onStart 是执行唯一入口；onSucceed 结果+计数原子 | ✅ | C20、C14 |
-| A5/A11/A12 | retry：延迟副本先落、pending 不减、提升恰一次 | 🟡 | C9（Redis 提升已验；恰一次未直接断言） |
+| A5/A11/A12 | retry：延迟副本先落、pending 不减、提升恰一次 | ✅ | C9 + `RedisConformanceTest#delayedPromotionExecutesExactlyOnceUnderRacingPromoters`（双 promoter 竞速下、Redis 层直接断言恰一条提升条目、ZSET/HASH 排空） |
 | A6/A13 | onFail 与 DLQ 同 apply（无终态无 DLQ 窗口） | ✅ | C11 双后端 |
 | A7/A8 | 单任务 cancel；整 fork cancel | ✅ / 🚫 递归部分 | C13/C14；递归部分阻塞于 C16 |
 | A15 | join 先订阅后读快照（不丢唤醒） | 🟡 | C3 local |
@@ -72,7 +72,7 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | F2 | 延迟副本落盘后、ack 前崩溃 | 至多多执行一次、结果只记一次 | ✅ `LocalFaultsTest#crashAfterDelayedCopyWrittenExecutesAtMostOnceMore` |
 | F3 | worker 长 GC/pause → lease 被回收 | 原结果被 fencing 丢弃 | ✅ C20（阻塞 handler + lease 过期模拟） |
 | F4 | Redis 重启（AOF）：冷启动队列存活 + 在线运行中重启恢复 | 队列存活、fork 不丢；同 engine 无需重启即恢复消费延迟重试与新任务 | ✅ `RedisRestartChaosTest`（冷启动 + 在线恢复两例） |
-| F5 | Redis failover / 网络分区 / 慢客户端 | 客户端重试、at-least-once、最终 settle | 🟡 CLIENT PAUSE 模拟分区已测；真 failover/Toxiproxy 待补 |
+| F5 | Redis failover / 网络分区 / 慢客户端 | 客户端重试、at-least-once、最终 settle | 🚫 延期定案（2026-12-16，`docs/03` §11）：分区已由 CLIENT PAUSE + AOF/在线重启混沌覆盖；真哨兵切换测试待多节点部署出现后再议 |
 | F6 | 本地故障钩子 `LocalFaults.crashAfterExecute/dropNextAck/pauseRenewal/failLedgerWriteOnce` | 每钩子断言：不丢 fork、不重记账、最终 settle | ✅ 已在 `task-local` 实现（`LocalFaults`），由 `LocalFaultsTest` 覆盖（含 ledger 写失败原子重试） |
 | F7 | 时钟偏移 | 只影响 deadline 偏差，不影响顺序/恰一次 | ✅ TCK `clockSkewOnlyShiftsDeadlinesNotOrderOrAccounting`（双后端：过期任务不执行、未来 deadline 正常执行、顺序与恰一次不变） |
 | F8 | 并发 submit/complete 版本冲突风暴 | 一胜一重试、无部分写入 | ✅ C15 |
@@ -125,10 +125,10 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | # | 点 | 状态 |
 |---|---|---|
 | B1 | 基准 harness（吞吐 vs 并发、1k/10k fork） | ✅ `EngineBenchmark`（手动 main；CI 仅冒烟） |
-| B2 | 大 fork 完成性 | 🟡 local 20k 已测（`largeForkCompletesAtScale`）；100k 仍仅 benchmark |
-| B3 | Redis 每任务 round trip 数（claim+start+finish+ack 目标） | ❌ 未断言 |
-| B4 | payload 大小对吞吐影响；join 唤醒延迟（pub/sub vs poll） | ❌ |
-| B5 | 回归门槛（SI 含 `13` §9 记录的 Redis 并发≥4 join 退化） | 🟡 已设宽松门（`EnginePerfGateTest`：Redis conc4/500 <90s、local 10k <30s），退化根因待定位后收紧 |
+| B2 | 大 fork 完成性 | ✅ 定档：local 20k 保留为 CI 测试（`largeForkCompletesAtScale`，约 13s）；100k 仅 benchmark（每次 CI 跑太慢太重，不作门槛） |
+| B3 | Redis 每任务 round trip 数（claim+start+finish+ack 目标） | ✅ `RedisCommandAccountingTest` 用 `INFO commandstats` 断言每任务命令总数（c1 <70、c4 <90），且 c4 join 不等 PEL 回收（<5s） |
+| B4 | payload 大小对吞吐影响；join 唤醒延迟（pub/sub vs poll） | ✅ 数字见 `13` §9（payload 16B/1KB/64KB；join 延迟受轮询粒度约束，5ms vs 50ms）。join 仅轮询——把 ledger `SignalBus` 接入 join 是未做的改进 |
+| B5 | 回归门槛（含 `13` §9 记录的 Redis 并发≥4 join 退化） | ✅ 根因定位后收紧：`EnginePerfGateTest` Redis conc4/500 <8s（原 <90s）、local 10k <12s。退化根因为 GRACEFUL stop 中断在途 Redis I/O（已修） |
 
 ## 8. 阻塞 / 不在 v2.0
 
@@ -151,11 +151,13 @@ mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # 跨后端 feature �
 | task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
 | worker-k8s (14) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4（假 API 单测；真集群测试已移入 integration-tests） |
-| integration-tests (31，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 24 + `RedisK8sIntegrationTest` 6（Redis+K8s 端到端） |
+| integration-tests (32，门控) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 24 + `RedisK8sIntegrationTest` 7（Redis+K8s 端到端） |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 27 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
+| conformance (declared 28 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 5 (two-node fencing, poison, retention, CLIENT-PAUSE partition, promotion exactly-once) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
+| monitor-local (2) | `InMemoryMonitorTest` 2 |
+| monitor-jdbc (1) | `JdbcMonitorTest` 1 (H2) |
 | demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
 | pipeline (1) | `PackageSmokeTest` 1 |
 

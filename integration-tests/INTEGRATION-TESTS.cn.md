@@ -2,7 +2,7 @@
 
 > 记录 `integration-tests` 模块在真实集群（k3d/k3s）上已测的 case。测试代码在
 > `integration-tests/src/test/java/io/github/invince/taskengine/integration/k8s/`，
-> 不在 conformance 模块（登记于 `../../conformance/14-integration-tests.cn.md` §6 R8/R9）。
+> 不在 conformance 模块（登记于 `../../conformance/conformance-tests.cn.md` §6 R8/R9）。
 > K8s 用例由 `TASKENGINE_K8S_SMOKE=true` 门控，Redis+K8s 端到端另需 `TASKENGINE_K8S_E2E=true`；默认 `mvn test` 全跳过。
 
 ## 运行方式
@@ -25,7 +25,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 刻意不进常规 CI（`ci.yml` 不调用），需要时手动触发或本地按上文跑。
 12-case 版本曾在 CI 实测约 65s（run 49257939281）；16-case 版本本地全套约 50s（不含建集群）。
 
-## 已测 case（31）
+## 已测 case（32）
 
 `K8sRealClusterSmokeTest`（1）
 
@@ -62,7 +62,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | K23 | `customTemplateVolumesMountAndShareBetweenInitAndWorker` | 模板 emptyDir 真挂载：initContainer 写入 marker、worker 在同一挂载点读到（日志证据），Pod spec 中 volumes/initContainers 齐备 |
 | K24 | `rbacDeniedSpawnPropagates403` | 空 Role 的 ServiceAccount token：list Jobs 与 spawn 均以 403 KubernetesClientException 上抛（先用 list 证明凭据确实受限） |
 
-`RedisK8sIntegrationTest`（6，端到端，`TASKENGINE_K8S_E2E=true` 门控）
+`RedisK8sIntegrationTest`（7，端到端，`TASKENGINE_K8S_E2E=true` 门控）
 
 | # | 方法 | 验证点 |
 |---|---|---|
@@ -72,6 +72,7 @@ TASKENGINE_K8S_SMOKE=true TASKENGINE_K8S_E2E=true KUBECONFIG=/tmp/kubeconfig \
 | E4 | `oneshotWorkersExecuteTasks` | ONESHOT 形态（LAZY + `requestWorker(ONESHOT)`）：任务在 Pod 内执行完成；Pod 程序读 `TASKENGINE_KIND=ONESHOT`，空闲后自然退出使 Job succeeded≥1（在提交端 close 前断言） |
 | E5 | `unpullableWorkerImageLeavesJoinIncomplete` | worker 镜像不存在 → 先断言 Pod 真进入 ImagePullBackOff/ErrImagePull，再断言 join 为 TIMED_OUT 且无结果 |
 | E6 | `gracefulStopDrainsInFlightTaskInPod` | 优雅排空契约：GRACEFUL stop 时 Pod 先暂停认领、等在途 handler（6s）在 grace 内完成并结算、再退出（排空在 shutdown hook 线程中等待，return 即退出不排空）。ABORT/SIGKILL 不走此路径 |
+| E7 | `podWorkerReconnectsAfterRedisPodKilledAndReplaced` | 在线替换 Redis：删 Redis Pod（Deployment 在同一 Service 后补位新 Pod、全新数据集）→ 提交侧 port-forward 在同本地端口重绑 → 杀前某 worker Pod（同名同 UID、从未重启）经 Service 重连并再次执行。揪出并修复了一个真 bug：`tryClaimLaneOnce` 不处理 NOGROUP，Redis 被替换后已缓存的 group-ensured 标记让 XREADGROUP 永远失败（现收到 NOGROUP 时与 reclaim 路径一致，驱逐该标记） |
 
 ## 测试中发现并修复的 bug
 

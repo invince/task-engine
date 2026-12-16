@@ -1,4 +1,4 @@
-# 14 - Integration test checklist (spec → coverage)
+# Conformance tests - integration checklist (spec → coverage)
 
 > Organizes every integration-level test point required by the spec documents
 > (`01`–`13`, excluding the draft JDBC design `11`) and marks the current
@@ -15,7 +15,7 @@ mvn -pl conformance -am test -Dtest=RedisConformanceTest  # Redis TCK (Testconta
 mvn -pl conformance -am test -Dtest=FeatureIntegrationTest # cross-backend feature matrix (IT-01..IT-06)
 ```
 
-Totals (2026-12): **245 test methods declared under `src/test`**, plus **24 abstract
+Totals (2026-12): **292 test methods declared under `src/test`**, plus **26 abstract
 TCK scenarios** in `AbstractEngineConformanceTest` executed on both backends
 (local + redis), plus 5 parameterized feature-matrix scenarios ×2 backends.
 
@@ -61,7 +61,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | A1 | submit: pending++ and enqueue atomic (no visible-before-pending window) | ✅ | C6/C7/C15 (no early settle, no loss under race) |
 | A2 | seal vs submit mutual exclusion; empty fork DONE | ✅ | C6 |
 | A3/A4 | onStart fencing sole entry to execution; onSucceed writes result+counts atomically | ✅ | C20, C14 |
-| A5/A11/A12 | retry: delayed copy before ack, pending unchanged, promotion exactly once | 🟡 | C9 (promotion on Redis verified; exactly-once promotion not directly asserted) |
+| A5/A11/A12 | retry: delayed copy before ack, pending unchanged, promotion exactly once | ✅ | C9 + `RedisConformanceTest#delayedPromotionExecutesExactlyOnceUnderRacingPromoters` (two racing promoter loops; exactly one promoted stream entry asserted at Redis level, delayed ZSET/HASH drained) |
 | A6/A13 | onFail + DLQ write in same apply (no terminal-without-DLQ window) | ✅ | C11 on both backends |
 | A7/A8 | single-task cancel; whole-fork cancel | ✅ / 🚫 link recursion | C13/C14; recursive part blocked by C16 |
 | A15 | join subscribes before snapshot (no lost wakeup) | ✅ | C3 both backends |
@@ -78,7 +78,7 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | F2 | Crash after delayed copy written, before ack | ≤1 extra execution, result recorded once | ✅ `LocalFaultsTest#crashAfterDelayedCopyWrittenExecutesAtMostOnceMore` |
 | F3 | Worker GC/pause → lease reclaimed | original result fenced out | ✅ C20 (simulated by blocked handler + lease expiry) |
 | F4 | Redis restart (AOF) | queued work survives, fork not lost | ✅ `RedisRestartChaosTest`, `queuedWorkSurvivesRedisRestart` |
-| F5 | Redis failover / network partition / slow client | client retry, at-least-once, eventual settle | 🟡 partition simulated via CLIENT PAUSE (`redisPausePartitionEventuallyCompletes`, idempotent submit retry dedupes); true failover/Toxiproxy open |
+| F5 | Redis failover / network partition / slow client | client retry, at-least-once, eventual settle | 🚫 deferred by decision (2026-12-16, `docs/03` §11): partition covered via CLIENT PAUSE (`redisPausePartitionEventuallyCompletes`, idempotent submit retry dedupes) + AOF/online restart chaos; true Sentinel failover test revisited when a multi-node deployment exists |
 | F6 | Local fault hooks `LocalFaults.crashAfterExecute / dropNextAck / pauseRenewal / failLedgerWriteOnce` | per-hook assertions: no lost fork, no double accounting, eventual settle | ✅ implemented in `task-local` (`LocalFaults`), covered by `LocalFaultsTest` (incl. atomic ledger-write failure retry) |
 | F7 | Clock skew | affects deadlines only, not ordering/exactly-once | ✅ TCK `clockSkewOnlyShiftsDeadlinesNotOrderOrAccounting` (both backends) |
 | F8 | Concurrent submit/complete version-conflict storm | one apply wins, other re-reads and retries, no partial writes | ✅ C15 |
@@ -131,10 +131,10 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | # | Point | Status |
 |---|---|---|
 | B1 | Benchmark harness (submit/join throughput vs concurrency, fork sizes 1k/10k) | ✅ `EngineBenchmark` (manual main; smoke test only in CI) |
-| B2 | Large-fork completion at scale | 🟡 local 20k-fork completion test (`largeForkCompletesAtScale`, ~8.4s); 100k remains benchmark-only |
-| B3 | Redis round-trips per task (claim+start+finish+ack target) | ❌ not asserted |
-| B4 | Payload-size impact on throughput; join wakeup latency (pub/sub vs poll) | ❌ |
-| B5 | Regression thresholds (incl. known Redis concurrency≥4 join degradation from `13` §9) | 🟡 loose gate set (`EnginePerfGateTest`: Redis conc4/500 <90s, local 10k <30s); tighten after root-causing the degradation |
+| B2 | Large-fork completion at scale | ✅ decided: local 20k-fork completion stays a CI test (`largeForkCompletesAtScale`, ~13s); 100k is benchmark-only by decision (too slow/heavy to gate per CI run) |
+| B3 | Redis round-trips per task (claim+start+finish+ack target) | ✅ `RedisCommandAccountingTest` asserts per-task command totals via `INFO commandstats` (c1 <70, c4 <90) and that c4 join does not wait for PEL reclaim (<5s) |
+| B4 | Payload-size impact on throughput; join wakeup latency (pub/sub vs poll) | ✅ numbers recorded in `13` §9 (payload 16B/1KB/64KB; join latency poll-bound at 5ms vs 50ms poll). Join uses polling only — wiring the ledger `SignalBus` into join is an open improvement |
+| B5 | Regression thresholds (incl. known Redis concurrency≥4 join degradation from `13` §9) | ✅ tightened after root cause: `EnginePerfGateTest` Redis conc4/500 <8s (was <90s), local 10k <12s. Degradation root-caused to a GRACEFUL-stop interrupt aborting in-flight Redis I/O (fixed) |
 
 ## 8. Blocked / not in v2.0
 
@@ -157,11 +157,13 @@ Implemented as `AbstractEngineConformanceTest` (both backends) unless noted.
 | task-redis (16) | `RedisEngineTest` 4 · `DLQRedisTest` 1 · `OutboxRedisTest` 1 · `RedisBackendConfigExtraTest` 6 · `RedisStartupWarningsTest` 3 |
 | worker-local (6) | `LocalWorkerBackendOpsTest` 2 · `LocalWorkerBackendOpsExtraTest` 4 |
 | worker-k8s (14) | `K8sWorkerBackendOpsTest` 3 · `K8sConfigAndOpsExtraTest` 6 · `K8sTemplateAndRestartTest` 4 (fake-API unit tests; real-cluster tests moved to integration-tests) |
-| integration-tests (31, env-gated) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 24 + `RedisK8sIntegrationTest` 6 (Redis+K8s end-to-end) |
+| integration-tests (32, env-gated) | `K8sRealClusterSmokeTest` 1 + `K8sRealClusterIntegrationTest` 24 + `RedisK8sIntegrationTest` 7 (Redis+K8s end-to-end) |
 | codec-jackson (11) | `JacksonCodecTest` 3 · `JacksonCodecEdgeCasesTest` 8 |
 | spring-boot-starter (8) | `TaskEngineAutoConfigurationTest` 1 · `ActuatorObservabilityTest` 3 · `TaskEnginePropertiesAndMetricsTest` 4 |
 | admin (9) | `TaskEngineAdminEndpointTest` 3 · `TaskEngineAdminEndpointExtraTest` 6 |
-| conformance (declared 27 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 4 (two-node fencing, poison, retention, CLIENT-PAUSE partition) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
+| conformance (declared 28 + abstract 26×2) | `FeatureIntegrationTest` 5 (×2 backends) · `RoutedIntegrationTest` 3 · `LocalConformanceTest` 3 local-only (oversized payload/result, 20k-fork) · `RedisConformanceTest` 5 (two-node fencing, poison, retention, CLIENT-PAUSE partition, promotion exactly-once) · `LocalRestartChaosTest` 1 · `RedisRestartChaosTest` 2 · `EngineBenchmarkSmokeTest` 2 · `MonitorIntegrationTest` 2 · `WorkerReconcileIntegrationTest` 1 · `ChainOutboxDualBackendIntegrationTest` 6 · `EnginePerfGateTest` 2 |
+| monitor-local (2) | `InMemoryMonitorTest` 2 |
+| monitor-jdbc (1) | `JdbcMonitorTest` 1 (H2) |
 | demo (11) | `LocalDemoTest` 1 · `ChainDemoTest` 4 · `OutboxDemoTest` 1 · `DemoAppsExtraTest` 4 |
 | pipeline (1) | `PackageSmokeTest` 1 |
 

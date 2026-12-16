@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-> 状态：M1–M3 已落地（core/local/Redis/K8s/starter、路由、生命周期、outbox、链式、DLQ 只读 API、Actuator + admin、TCK/混沌/性能基线）；测试清单见 `docs/14`。
+> 状态：M1–M3 已落地（core/local/Redis/K8s/starter、路由、生命周期、outbox、链式、DLQ 只读 API、Actuator + admin、TCK/混沌/性能基线）；测试清单见 `conformance/conformance-tests.cn.md`。
 >
 > 目标：以 **fork / join** 为核心理念，设计一个
 > **本地实现** 和一个 **分布式实现**，两者共享同一套 API、语义和契约测试。
@@ -154,8 +154,9 @@ Fork<Loaded> fork = producer.fork(ForkOptions.defaults("batch-42"));
 | [docs/11-jdbc-adapter.md](docs/11-jdbc-adapter.cn.md) | 数据库版适配器草案（下一版）：`JdbcTaskBackendOps`、表结构、事务原子性、限制 |
 | [docs/12-pipeline-and-chain.md](docs/12-pipeline-and-chain.cn.md) | 可选 pipeline 模块：stage 链、异构/同类型 builder、原子 continuation、跨服务二期 |
 | [docs/13-high-concurrency.md](docs/13-high-concurrency.cn.md) | 高并发：单 fork 锁、投影读、version/guard、Redis 负载、chunk 与压测门槛 |
-| [conformance/14-integration-tests.md](conformance/14-integration-tests.cn.md) | 测试清单：已测 feature × 后端 × 用例与待补覆盖 |
-| [integration-tests/INTEGRATION-TESTS.cn.md](integration-tests/INTEGRATION-TESTS.cn.md) | 真集群集成用例（K8s + Redis/K8s 端到端，共 31）与未覆盖项 |
+| [docs/14-monitor.md](docs/14-monitor.cn.md) | monitor backend：第三个聚合 BackendOps、事件存储 SPI、内存/JDBC 实现 |
+| [conformance/conformance-tests.md](conformance/conformance-tests.cn.md) | 测试清单：已测 feature × 后端 × 用例与待补覆盖 |
+| [integration-tests/INTEGRATION-TESTS.cn.md](integration-tests/INTEGRATION-TESTS.cn.md) | 真集群集成用例（K8s + Redis/K8s 端到端，共 32）与未覆盖项 |
 
 ## 7. 非目标
 

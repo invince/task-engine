@@ -2,7 +2,7 @@
 
 [中文](README.cn.md)
 
-> Status: M1–M3 implemented (core/local/Redis/K8s/starter, routing, lifecycle, outbox, chain, DLQ read API, Actuator + admin, TCK/chaos/perf baseline); see `docs/14` for the test inventory.
+> Status: M1–M3 implemented (core/local/Redis/K8s/starter, routing, lifecycle, outbox, chain, DLQ read API, Actuator + admin, TCK/chaos/perf baseline); see `conformance/conformance-tests.md` for the test inventory.
 >
 > Goal: build around the **fork / join** model a
 > **local implementation** and a **distributed implementation** that share one API, one semantics, and one contract test suite.
@@ -152,8 +152,9 @@ Automatic chaining goes through the pipeline module (`docs/12`); the structured 
 | [docs/11-jdbc-adapter.md](docs/11-jdbc-adapter.md) | JDBC adapter draft (next version): `JdbcTaskBackendOps`, schema, transactional atomicity, limits |
 | [docs/12-pipeline-and-chain.md](docs/12-pipeline-and-chain.md) | optional pipeline module: stage chains, heterogeneous/same-type builders, atomic continuation, cross-service phase two |
 | [docs/13-high-concurrency.md](docs/13-high-concurrency.md) | high concurrency: single fork lock, projected reads, version/guard, Redis load, chunking and benchmark gates |
-| [conformance/14-integration-tests.md](conformance/14-integration-tests.md) | test inventory: tested features × backends × cases, plus coverage gaps |
-| [integration-tests/INTEGRATION-TESTS.md](integration-tests/INTEGRATION-TESTS.md) | real-cluster integration cases (K8s + Redis/K8s end-to-end, 31) and coverage gaps |
+| [docs/14-monitor.md](docs/14-monitor.md) | monitor backend: third aggregated BackendOps, event-store SPI, in-memory/JDBC implementations |
+| [conformance/conformance-tests.md](conformance/conformance-tests.md) | test inventory: tested features × backends × cases, plus coverage gaps |
+| [integration-tests/INTEGRATION-TESTS.md](integration-tests/INTEGRATION-TESTS.md) | real-cluster integration cases (K8s + Redis/K8s end-to-end, 32) and coverage gaps |
 
 ## 7. Non-goals
 

@@ -3,7 +3,7 @@
 > Cases verified against a real cluster (k3d/k3s) in the `integration-tests` module.
 > Test code lives in `integration-tests/src/test/java/io/github/invince/taskengine/integration/k8s/`,
 > not in the conformance module (registered in
-> `../../conformance/14-integration-tests.md` §6 R8/R9). K8s cases are gated by
+> `../../conformance/conformance-tests.md` §6 R8/R9). K8s cases are gated by
 > `TASKENGINE_K8S_SMOKE=true`, the Redis+K8s end-to-end case additionally by
 > `TASKENGINE_K8S_E2E=true`; all skipped by default `mvn test`.
 
@@ -27,7 +27,7 @@ Intentionally not part of regular CI (`ci.yml` does not call it); trigger
 manually or run locally as above. The 12-case version measured ~65s in CI
 (run 49257939281); the 16-case suite takes ~50s locally (excluding cluster creation).
 
-## Tested cases (31)
+## Tested cases (32)
 
 `K8sRealClusterSmokeTest` (1)
 
@@ -64,7 +64,7 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | K23 | `customTemplateVolumesMountAndShareBetweenInitAndWorker` | Template emptyDir really mounts: init container writes a marker, worker reads it at the same mount path (log evidence); volumes/initContainers present in the Pod spec |
 | K24 | `rbacDeniedSpawnPropagates403` | Empty-Role ServiceAccount token: Job list and spawn both propagate as 403 KubernetesClientException (list first proves the credential really is restricted) |
 
-`RedisK8sIntegrationTest` (6, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
+`RedisK8sIntegrationTest` (7, end-to-end, gated by `TASKENGINE_K8S_E2E=true`)
 
 | # | Method | Verifies |
 |---|---|---|
@@ -74,6 +74,7 @@ manually or run locally as above. The 12-case version measured ~65s in CI
 | E4 | `oneshotWorkersExecuteTasks` | ONESHOT shape (LAZY + `requestWorker(ONESHOT)`): tasks execute in pods; the pod program reads `TASKENGINE_KIND=ONESHOT` and exits naturally when idle so the Job reaches succeeded≥1 (asserted before submit-side close) |
 | E5 | `unpullableWorkerImageLeavesJoinIncomplete` | Worker image does not exist → assert a pod really reaches ImagePullBackOff/ErrImagePull, then join is TIMED_OUT with no results |
 | E6 | `gracefulStopDrainsInFlightTaskInPod` | Graceful-drain contract: on GRACEFUL stop the pod pauses claiming, waits for the in-flight handler (6s) to finish and settle within grace, then exits (drain wait runs in the shutdown-hook thread; returning from the hook would halt the JVM first). ABORT/SIGKILL skip this path |
+| E7 | `podWorkerReconnectsAfterRedisPodKilledAndReplaced` | Online Redis replacement: delete the Redis pod (Deployment replaces it behind the same Service, fresh data set) → submit-side port-forward is rebound on the same local port → a pre-kill worker pod (same name+UID, never restarted) reconnects through the Service and executes again. Exposed+fixed a real bug: `tryClaimLaneOnce` did not handle NOGROUP, so after a Redis replacement the cached group-ensured flag made XREADGROUP fail forever (`RedisTaskBackendOps` now evicts the cached flag on NOGROUP, mirroring the reclaim path) |
 
 ## Bug found by these tests
 

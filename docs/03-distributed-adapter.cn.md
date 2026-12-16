@@ -462,3 +462,15 @@ XAUTOCLAIM iw2:{orders}:stream iw2:{orders}:group <instanceId>
 | 子 fork 与父 fork 同时 settle | 父仅在子 link 完成后 DONE |
 | retention 到期后 join | 返回 EXPIRED，不抛未定义异常 |
 | 并发 submit/complete 版本冲突 | 一个 apply 成功，另一个重读 snapshot 后重试 |
+
+## 14. K8s worker 拉起：自定义模板 + PERMANENT 自愈
+
+`K8sWorkerBackendOps` 把每个 worker 建为一个 Job（每 worker 单元一个，两种 kind 皆然）。
+
+**自定义模板（v1 对等）。** `K8sWorkerConfig.templateYaml`（builder：`.templateYaml(...)` 或 `.templateFromConfigMap(client, ns, cm, key)`——v1 风格的 ConfigMap 自加载）提供一个基础 `PodTemplateSpec`。backend 在其上叠加：`TASKENGINE_QUEUE/KIND/WORKER_ID` + config/spec env（模板 env 保留作默认，己方按名胜出）、解析后的 worker 镜像/command，以及 `iw2-*` labels（模板 labels/annotations 保留，己方胜出）。模板其余部分透传：resources、volumes、serviceAccountName、nodeSelector/affinity/tolerations、initContainers，以及非 `worker` 容器。无模板时 Job 与历史上的程序化构造完全一致。
+
+**PERMANENT 自愈（1+2）。**
+1. Pod 层：PERMANENT Job 使用 `restartPolicy: OnFailure` + `backoffLimit = K8sWorkerConfig.permanentBackoffLimit`（默认 6），故崩溃容器就地重启，Pod 反复失败由 Job controller 重试。ONESHOT 保持 `Never`/`0`——已完成或崩溃的一次性 worker 永不被静默重跑（at-least-once 是 broker 的职责，不是 Job 的）。
+2. 控制面：`WorkerSupervisor` 对 `workerOps.list()` 跑 5s reconcile 循环——handle 已消失、或其 Job 报告 STOPPED/LOST（Failed 条件，或 failed>0 且无活跃 Pod，在 `toInfo` 中映射为 `WorkerState.LOST`）的槽位被丢弃并重估需求，故在另一进程中死亡的 worker（节点丢失、Job 失败超过 backoffLimit）会被重新拉起。同一循环对本地线程 backend 无害，其 `list()` 已反映线程存活状态。
+
+测试：`K8sTemplateAndRestartTest`（模板合并优先级、分 kind 的 restart policy/backoff、Failed→LOST）与 `WorkerReconcileIntegrationTest`（集群中消失的 worker 被 reconcile 并重新拉起）。

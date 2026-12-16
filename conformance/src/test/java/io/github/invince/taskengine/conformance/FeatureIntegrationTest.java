@@ -40,7 +40,7 @@ import redis.clients.jedis.HostAndPort;
 
 /**
  * Feature integration scenarios run unchanged against the local and Redis backends.
- * Registry: conformance/14-integration-tests.md (IT-01..IT-05).
+ * Registry: conformance/conformance-tests.md (IT-01..IT-05).
  */
 class FeatureIntegrationTest {
 

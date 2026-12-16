@@ -34,7 +34,7 @@ import redis.clients.jedis.HostAndPort;
  * RoutedEngine integration: big inputs go to a Redis-backed engine, the rest
  * fall back to a local engine. Also covers the TaskDispatcher contract and
  * RouteDecision persistence through the Redis envelope/task-record codec.
- * Registry: conformance/14-integration-tests.md (IT-06).
+ * Registry: conformance/conformance-tests.md (IT-06).
  */
 class RoutedIntegrationTest {
 
