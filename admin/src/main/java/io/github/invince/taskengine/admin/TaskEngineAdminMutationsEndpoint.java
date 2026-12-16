@@ -17,9 +17,10 @@ import org.springframework.boot.actuate.endpoint.annotation.WriteOperation;
  * deployment stays read-only, see {@link TaskEngineAdminEndpoint}).
  *
  * <p>Every mutation is audited on the {@code taskengine.admin.audit} logger
- * with engine, task id, action and (for discard) the reason. The endpoint has
- * no user identity of its own: put it behind your actuator security so the
- * audit line is attributable.
+ * with engine, task id, action, (for discard) reason, and a best-effort
+ * {@code user=} identity (Spring Security principal if present, else an MDC
+ * {@code user} key, else {@code anonymous}). The endpoint has no identity of
+ * its own: protect it with your actuator security (see docs/04 §3.5).
  */
 @Endpoint(id = "taskengineMutations")
 public final class TaskEngineAdminMutationsEndpoint {
@@ -35,8 +36,10 @@ public final class TaskEngineAdminMutationsEndpoint {
     @WriteOperation
     public String replayDeadLetter(@Selector String name, @Selector String taskId) {
         TaskEngine engine = require(name);
+        String user = AuditIdentity.current();
         var fork = engine.replayDeadLetter(TaskId.of(taskId));
-        AUDIT.info("action=replay engine={} taskId={} newForkId={}", name, taskId, fork.id().value());
+        AUDIT.info("action=replay engine={} taskId={} newForkId={} user={}",
+                name, taskId, fork.id().value(), user);
         return fork.id().value();
     }
 
@@ -44,8 +47,9 @@ public final class TaskEngineAdminMutationsEndpoint {
     @WriteOperation
     public boolean discardDeadLetter(@Selector String name, @Selector String taskId, String reason) {
         TaskEngine engine = require(name);
+        String user = AuditIdentity.current();
         engine.discardDeadLetter(TaskId.of(taskId), reason == null || reason.isBlank() ? "discarded via admin" : reason);
-        AUDIT.info("action=discard engine={} taskId={} reason={}", name, taskId, reason);
+        AUDIT.info("action=discard engine={} taskId={} reason={} user={}", name, taskId, reason, user);
         return true;
     }
 

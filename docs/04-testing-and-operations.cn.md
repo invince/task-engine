@@ -166,6 +166,14 @@ worker.lease.reclaimed          counter   {queue}
 - 对 payload/result 大小、fork maxTasks、retention 设置硬上限。
 - handler 是代码，只能由受信部署提供；不要把用户输入当作 typeId。
 
+**Admin 端点安全**：只读的 `taskengine` 端点与 opt-in 的 `taskengineMutations` 端点（DLQ 重放/丢弃，
+`taskengine.admin.mutations-enabled=true`）自身不带身份。不要公网暴露：用 Spring Security（HTTP Basic/角色）
+或带认证的网关保护 `/actuator/taskengine*`，例如在 `EndpointRequest.to("taskengine", "taskengineMutations")`
+上要求 `ADMIN` 角色的 `SecurityFilterChain`，并配置 `management.endpoints.web.exposure.include`。
+每次变更都会在 `taskengine.admin.audit` 写审计行：action、engine、task id、（丢弃时）reason，
+以及尽力而为的 `user=`（有 Spring Security 主体则取之，否则取 MDC 的 `user` 键，再否则 `anonymous`）——
+端点置于鉴权之后，审计轨迹即可归因。
+
 ## 4. 代码注释约定（实现期要求）
 
 以下场景必须在代码注释里写明原因（不只写“做什么”，要写“为什么是这个场景”）：

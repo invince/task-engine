@@ -165,6 +165,15 @@ worker.lease.reclaimed          counter   {queue}
 - Hard caps on payload/result size, fork maxTasks, and retention.
 - A handler is code and can only be provided by a trusted deployment; never treat user input as a typeId.
 
+**Admin endpoint security**: the read-only `taskengine` endpoint and the opt-in `taskengineMutations`
+endpoint (DLQ replay/discard, `taskengine.admin.mutations-enabled=true`) have no identity of their own.
+Do not expose them publicly: protect `/actuator/taskengine*` with Spring Security (HTTP Basic/roles) or an
+authenticating gateway, e.g. a `SecurityFilterChain` requiring an `ADMIN` role on
+`EndpointRequest.to("taskengine", "taskengineMutations")` plus `management.endpoints.web.exposure.include`.
+Every mutation writes an audit line on `taskengine.admin.audit` with action, engine, task id,
+(for discard) reason, and a best-effort `user=` (Spring Security principal if present, else an MDC
+`user` key, else `anonymous`) - so the audit trail is attributable once the endpoint is behind auth.
+
 ## 4. Code-comment conventions (implementation-period requirements)
 
 The following scenarios must state the reason in code comments (not just "what", but "why this scenario"):
